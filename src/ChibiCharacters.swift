@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Original chibi companions. The two looks share the same silhouettes and palette.
-struct CodexFigure: View {
+struct ChibiFigure: View {
     @ObservedObject var mood: Mood
     let t: Double
     var working: Bool
@@ -17,7 +17,7 @@ struct CodexFigure: View {
                 HandPixelFigure(mood: mood, t: t, working: working)
             } else {
                 Canvas { context, size in
-                    var art = CodexArtist(context: context, size: size, pixel: mood.style == .pixel,
+                    var art = ChibiArtist(context: context, size: size, pixel: mood.style == .pixel,
                                           face: mood.face, look: mood.look, blink: mood.blink,
                                           hovered: mood.hovered, working: working, time: t,
                                           macTones: mood.macColor.tones, skin: skin)
@@ -39,7 +39,7 @@ struct CodexFigure: View {
     }
 }
 
-private struct CodexArtist {
+private struct ChibiArtist {
     struct Palette {
         var edge: Color
         var shade: Color

@@ -430,7 +430,7 @@ struct CharacterView: View {
     }
 
     @ViewBuilder private func figure(_ t: Double) -> some View {
-        if skin != .classic { CodexFigure(mood: mood, t: t, working: working) }
+        if skin != .classic { ChibiFigure(mood: mood, t: t, working: working) }
         else if mood.style == .pixel { pixelFigure(t) } else { roundFigure(t) }
     }
 

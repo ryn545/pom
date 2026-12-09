@@ -35,7 +35,7 @@ build="$(mktemp -d)/Compagnon.app"
 mkdir -p "$build/Contents/MacOS"
 cp "$SRC/src/Info.plist" "$build/Contents/Info.plist"
 (cd "$SRC/src" && xcrun swiftc -O -swift-version 5 \
-  main.swift Characters.swift PixelSprites.swift CodexCharacters.swift Gallery.swift HandPixel.swift HandSpritesData.swift \
+  main.swift Characters.swift PixelSprites.swift ChibiCharacters.swift Gallery.swift HandPixel.swift HandSpritesData.swift \
   -o "$build/Contents/MacOS/Compagnon" 2>"$build.log") || { cat "$build.log"; echo "La construction a échoué."; exit 1; }
 codesign -s - --force -r='designated => identifier "local.compagnon"' "$build" >/dev/null 2>&1
 
