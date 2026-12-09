@@ -1,0 +1,1702 @@
+import Cocoa
+import SwiftUI
+import ServiceManagement
+import Carbon.HIToolbox
+import Speech
+import AVFoundation
+
+// MARK: - État
+
+enum Target { case code, chat }
+
+/// La carte sous Pom : la dernière demande et où en est la réponse.
+struct Card: Equatable {
+    var title: String
+    var detail: String
+    var done: Bool
+    var target: Target
+    /// Réponse écrite par Pom lui-même (pas dans l'app Claude).
+    var local = false
+}
+
+enum Face { case normal, happy, surprised, sleeping, working }
+
+/// Une conversation passée avec Pom, gardée dans ~/.claude/compagnon-chat/historique.json.
+struct PomConversation: Codable, Identifiable, Equatable {
+    struct Turn: Codable, Equatable { var q: String; var a: String }
+    var id: String
+    var kind: String            // "chat" ou "code"
+    var session: String?        // session Claude Code à reprendre
+    var title: String
+    var at: Double
+    var turns: [Turn]
+}
+
+/// L'historique des conversations, enregistré sur le disque.
+final class PomHistory {
+    private let file = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude/compagnon-chat/historique.json")
+    private(set) var items: [PomConversation] = []
+
+    init() {
+        if let data = try? Data(contentsOf: file),
+           let list = try? JSONDecoder().decode([PomConversation].self, from: data) { items = list }
+    }
+
+    /// Ajoute un échange à la conversation `id` (la crée si besoin) et la remonte en tête.
+    func record(id: String, kind: String, session: String?, question: String, answer: String) {
+        var conv = items.first { $0.id == id }
+            ?? PomConversation(id: id, kind: kind, session: session, title: question, at: 0, turns: [])
+        if conv.turns.last?.q == question && conv.turns.last?.a == answer { return }
+        conv.turns.append(.init(q: question, a: answer))
+        conv.session = session ?? conv.session
+        conv.at = Date().timeIntervalSince1970
+        items.removeAll { $0.id == id }
+        items.insert(conv, at: 0)
+        if items.count > 100 { items.removeLast(items.count - 100) }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(items) { try? data.write(to: file, options: .atomic) }
+    }
+}
+
+@MainActor
+final class Mood: ObservableObject {
+    @Published var look = CGSize.zero
+    @Published var blink = false
+    @Published var hop = false
+    @Published var face: Face = .normal
+    @Published var hovered = false
+    @Published var tilt: Double = 0
+    @Published var bubble: String? { didSet { if bubble == nil { bubbleLink = nil } } }
+    /// Si la bulle est cliquable : où elle renvoie (Chat ou Code).
+    @Published var bubbleLink: Target?
+    var onOpenLink: (() -> Void)?
+    /// Dictée en cours (bouton micro).
+    @Published var listening = false
+    /// L'œil : joindre une capture de l'écran à la prochaine question.
+    @Published var lookScreen = false
+    var onMic: (() -> Void)?
+    var onQuickMic: (() -> Void)?
+    @Published var card: Card?
+    var onCloseCard: (() -> Void)?
+    var onNewMessage: (() -> Void)?
+    var onOpenInClaude: (() -> Void)?
+    /// La liste des conversations passées (bouton horloge).
+    @Published var historyOpen = false
+    @Published var conversations: [PomConversation] = []
+    var onHistory: (() -> Void)?
+    var onCloseHistory: (() -> Void)?
+    var onPickConversation: ((PomConversation) -> Void)?
+    @Published var inputOpen = false
+    /// Où envoyer la demande : nil tant qu'on n'a pas choisi entre Code et Chat.
+    @Published var target: Target?
+    @Published var draft = ""
+    // Placement des bulles pour rester dans l'écran.
+    @Published var speechShift: CGFloat = 0
+    @Published var speechBelow = false
+    @Published var inputShift: CGFloat = 0
+    @Published var inputAbove = false
+    @Published var attention = false
+    @Published var pomColor: PomColor = PomColor(rawValue: UserDefaults.standard.string(forKey: "pomColor") ?? "") ?? .cloud
+    @Published var macColor: MacColor = MacColor(rawValue: UserDefaults.standard.string(forKey: "macColor") ?? "") ?? .silver
+    /// Style choisi pour chaque personnage (clé : personnage).
+    @Published var styles: [String: String] = UserDefaults.standard.dictionary(forKey: "styles") as? [String: String] ?? [:]
+    var style: Look { Look(rawValue: styles[skin.rawValue] ?? "") ?? skin.defaultLook }
+    @Published var skin: Skin = Skin(rawValue: UserDefaults.standard.string(forKey: "skin") ?? "") ?? .classic
+    var onSubmit: ((String) -> Void)?
+    var onCancel: (() -> Void)?
+}
+
+// MARK: - Dessin
+
+/// Demi-arc : vers le haut pour des yeux qui sourient (^ ^), vers le bas pour une bouche.
+struct Arc: Shape {
+    var up: Bool
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        if up {
+            p.move(to: CGPoint(x: r.minX, y: r.maxY))
+            p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.maxY), control: CGPoint(x: r.midX, y: r.minY - r.height * 0.6))
+        } else {
+            p.move(to: CGPoint(x: r.minX, y: r.minY))
+            p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY), control: CGPoint(x: r.midX, y: r.maxY + r.height * 0.6))
+        }
+        return p
+    }
+}
+
+/// Une ligne de l'historique : icône Chat/Code, titre, dernière réponse et date.
+struct HistoryRow: View {
+    let conv: PomConversation
+    let action: () -> Void
+    @State private var hover = false
+    private static let dates: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter(); f.locale = Locale(identifier: "fr_FR"); f.unitsStyle = .short; return f
+    }()
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: conv.kind == "code" ? "chevron.left.forwardslash.chevron.right" : "bubble.left.fill")
+                    .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.primary.opacity(0.06)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(conv.title).font(.system(size: 12, weight: .semibold, design: .rounded)).lineLimit(1)
+                    Text(conv.turns.last?.a.replacingOccurrences(of: "\n", with: " ") ?? "")
+                        .font(.system(size: 10.5, design: .rounded)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(Self.dates.localizedString(for: Date(timeIntervalSince1970: conv.at), relativeTo: Date()))
+                    .font(.system(size: 10, weight: .medium, design: .rounded)).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 7).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(hover ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
+        .help(conv.kind == "code" ? "Revoir cette demande à Code" : "Reprendre cette conversation avec Pom")
+    }
+}
+
+/// Mise en page fixe (coordonnées SwiftUI, origine en haut à gauche).
+enum Layout {
+    static let size = CGSize(width: 560, height: 420)
+    static let bodyCenter = CGPoint(x: 280, y: 210)
+    /// Centre d'une bulle au-dessus / en dessous, selon la taille du personnage.
+    static func aboveY(_ s: Skin) -> CGFloat { bodyCenter.y - s.hit.height / 2 - s.topExtra - 33 }
+    static func belowY(_ s: Skin) -> CGFloat { bodyCenter.y + s.hit.height / 2 + 43 }
+    static let inputSize = CGSize(width: 300, height: 34)
+    static let cardSize = CGSize(width: 300, height: 64)
+    static let tallCardSize = CGSize(width: 320, height: 156)
+    static func cardSize(_ c: Card?) -> CGSize { c?.local == true && c?.done == true ? tallCardSize : cardSize }
+    /// Décalage de la carte, plus haute que la bulle de saisie.
+    static func cardLift(_ c: Card?) -> CGFloat { (cardSize(c).height - inputSize.height) / 2 }
+    static let speechFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+}
+
+struct Buddy: View {
+    @ObservedObject var mood: Mood
+    @State private var breathe = false
+    @State private var zFloat = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        ZStack {
+            if let text = mood.bubble {
+                HStack(spacing: 6) {
+                    if let link = mood.bubbleLink {
+                        Image(systemName: link == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    }
+                    Text(text)
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                    if mood.bubbleLink != nil {
+                        Image(systemName: "arrow.up.forward")
+                            .font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                    }
+                }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    .fixedSize()
+                    .contentShape(Capsule())
+                    .onTapGesture { if mood.bubbleLink != nil { mood.onOpenLink?() } }
+                    .help(mood.bubbleLink == .chat ? "Ouvrir le chat" : mood.bubbleLink == .code ? "Ouvrir Claude Code" : "")
+                    .transition(.scale(scale: 0.6, anchor: mood.speechBelow ? .top : .bottom).combined(with: .opacity))
+                    .position(x: Layout.bodyCenter.x + mood.speechShift,
+                              y: mood.speechBelow ? Layout.belowY(mood.skin) : Layout.aboveY(mood.skin))
+            }
+
+            character.position(Layout.bodyCenter)
+
+            if let card = mood.card, !mood.inputOpen {
+                Group { if mood.historyOpen { historyView } else { cardView(card) } }
+                    .transition(.scale(scale: 0.8, anchor: mood.inputAbove ? .bottom : .top).combined(with: .opacity))
+                    .position(x: Layout.bodyCenter.x + mood.inputShift,
+                              y: mood.inputAbove ? Layout.aboveY(mood.skin) - Layout.cardLift(card)
+                                                 : Layout.belowY(mood.skin) + Layout.cardLift(card))
+            }
+
+            if mood.inputOpen {
+                Group { if mood.target == nil { chooser } else { inputBubble } }
+                    .transition(.scale(scale: 0.7, anchor: mood.inputAbove ? .bottom : .top).combined(with: .opacity))
+                    .position(x: Layout.bodyCenter.x + mood.inputShift,
+                              y: mood.inputAbove ? Layout.aboveY(mood.skin) : Layout.belowY(mood.skin))
+            }
+        }
+        .frame(width: Layout.size.width, height: Layout.size.height)
+        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.bubble)
+        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.inputOpen)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood.card)
+        .animation(.spring(response: 0.32, dampingFraction: 0.8), value: mood.target)
+        .onChange(of: mood.target) { _, t in
+            if t != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true } }
+        }
+        .animation(.spring(response: 0.4, dampingFraction: 0.7), value: mood.skin)
+        .onChange(of: mood.inputOpen) { _, open in
+            if open, mood.target != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true } }
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathe = true }
+            withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) { zFloat = true }
+        }
+    }
+
+    // MARK: Bulle de saisie
+
+    /// D'abord le choix : Claude Code ou le chat Claude.
+    private var chooser: some View {
+        HStack(spacing: 6) {
+            choice("Code", icon: "chevron.left.forwardslash.chevron.right", .code)
+            choice("Chat", icon: "bubble.left.fill", .chat)
+            roundButton("waveform", help: "Dicter un message") { mood.onQuickMic?() }
+            roundButton("arrow.uturn.backward", help: "Revenir à la conversation") { mood.onOpenLink?() }
+        }
+        .padding(5)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .onExitCommand { mood.onCancel?() }
+    }
+
+    private func cardView(_ card: Card) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                if card.done {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12)).foregroundStyle(.green)
+                } else {
+                    Image(systemName: card.target == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
+                Text(card.title)
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    .lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                    smallIcon("clock", help: "Conversations passées") { mood.onHistory?() }
+                    smallIcon("square.and.pencil", help: "Nouveau message") { mood.onNewMessage?() }
+                    smallIcon("waveform", help: "Dicter un message") { mood.onQuickMic?() }
+                    smallIcon("xmark", help: "Fermer") { mood.onCloseCard?() }
+                }
+            }
+            Text(card.detail)
+                .font(.system(size: 12, weight: .regular, design: .rounded))
+                .foregroundStyle(.secondary)
+                .lineLimit(card.local && card.done ? 6 : 2).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: card.local && card.done ? .topLeading : .leading)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .opacity(card.done ? 1 : 0.85)
+            if card.local && card.done {
+                HStack {
+                    Spacer()
+                    Button { mood.onOpenInClaude?() } label: {
+                        HStack(spacing: 4) {
+                            Text("Continuer dans Claude")
+                            Image(systemName: "arrow.up.forward")
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9).frame(height: 22)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Ouvrir cette conversation dans la fenêtre Claude")
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .frame(width: Layout.cardSize(card).width, height: Layout.cardSize(card).height)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture { mood.onOpenLink?() }
+        .help(card.local ? "Répondre à Pom" : card.target == .chat ? "Ouvrir le chat" : "Ouvrir la conversation dans Code")
+    }
+
+    private var historyView: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                Text("Conversations").font(.system(size: 12.5, weight: .bold, design: .rounded))
+                Spacer(minLength: 4)
+                smallIcon("xmark", help: "Fermer") { mood.onCloseHistory?() }
+            }
+            .padding(.horizontal, 12).padding(.top, 9)
+            if mood.conversations.isEmpty {
+                Text("Pas encore de conversation avec Pom.")
+                    .font(.system(size: 12, design: .rounded)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 1) {
+                        ForEach(mood.conversations) { c in
+                            HistoryRow(conv: c) { mood.onPickConversation?(c) }
+                        }
+                    }
+                    .padding(.horizontal, 5).padding(.bottom, 6)
+                }
+            }
+        }
+        .frame(width: Layout.tallCardSize.width, height: Layout.tallCardSize.height)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+    }
+
+    private func smallIcon(_ icon: String, help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color.primary.opacity(0.06)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func roundButton(_ icon: String, help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 31, height: 31)
+                .background(Circle().fill(Color.primary.opacity(0.07)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private func choice(_ title: String, icon: String, _ t: Target) -> some View {
+        Button { mood.target = t } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Text(title).font(.system(size: 13, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(Capsule().fill(Color.primary.opacity(0.07)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var inputBubble: some View {
+        HStack(spacing: 8) {
+            Button { mood.target = nil } label: {
+                Image(systemName: mood.target == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.primary.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .help("Changer entre Code et Chat")
+            Button { mood.onHistory?() } label: {
+                Image(systemName: "clock")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .background(Circle().fill(Color.primary.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .help("Conversations passées")
+            TextField(mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13, design: .rounded))
+                .focused($focused)
+                .onSubmit { send() }
+                .onExitCommand { mood.onCancel?() }
+            if mood.target == .chat {
+                Button { mood.lookScreen.toggle() } label: {
+                    Image(systemName: mood.lookScreen ? "eye.fill" : "eye")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(mood.lookScreen ? Color(red: 0.85, green: 0.47, blue: 0.34) : .secondary)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.primary.opacity(mood.lookScreen ? 0.12 : 0.07)))
+                        .animation(.easeInOut(duration: 0.2), value: mood.lookScreen)
+                }
+                .buttonStyle(.plain)
+                .help(mood.lookScreen ? "Pom regardera ton écran" : "Montrer l'écran à Pom")
+            }
+            Button { mood.onMic?() } label: {
+                Image(systemName: "waveform")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(mood.listening ? Color(red: 0.85, green: 0.47, blue: 0.34) : .secondary)
+                    .symbolEffect(.variableColor.iterative, isActive: mood.listening)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.primary.opacity(mood.listening ? 0.12 : 0.07)))
+            }
+            .buttonStyle(.plain)
+            .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
+            Button(action: send) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(mood.draft.trimmingCharacters(in: .whitespaces).isEmpty
+                                              ? Color.gray.opacity(0.5) : Color(red: 0.85, green: 0.47, blue: 0.34)))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 6).padding(.trailing, 6).padding(.vertical, 6)
+        .frame(width: Layout.inputSize.width)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+    }
+
+    private func send() {
+        let text = mood.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        mood.onSubmit?(text)
+    }
+
+    // MARK: Personnage
+
+    private var character: some View {
+        CharacterView(mood: mood, zFloat: zFloat)
+            .scaleEffect(x: (breathe ? 1.025 : 1) * (mood.hovered ? 1.06 : 1),
+                         y: (breathe ? 0.975 : 1) * (mood.hovered ? 1.06 : 1),
+                         anchor: .bottom)
+            .rotationEffect(.degrees(mood.tilt), anchor: .top)
+            .offset(y: mood.hop ? -14 : 0)
+            .animation(.spring(response: 0.3, dampingFraction: 0.5), value: mood.hop)
+            .animation(.spring(response: 0.35, dampingFraction: 0.45), value: mood.tilt)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: mood.hovered)
+            .id(mood.skin.rawValue + mood.style.rawValue)
+            .transition(.scale(scale: 0.6).combined(with: .opacity))
+    }
+}
+
+// MARK: - Fenêtre et souris
+
+/// Les boutons des bulles réagissent dès le premier clic, même si l'app n'est pas active.
+final class FirstMouseHost<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class BuddyPanel: NSPanel {
+    var allowKey = false
+    override var canBecomeKey: Bool { allowKey }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Vue transparente posée sur le personnage : clic, glisser.
+final class TouchView: NSView {
+    var onClick: (() -> Void)?
+    var onDragStart: (() -> Void)?
+    var onDrag: ((CGFloat) -> Void)?
+    var onDragEnd: (() -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
+    /// Rectangle du point jaune (coordonnées de la vue), nil s'il n'est pas affiché.
+    var dotRect: (() -> NSRect?)?
+    var onDotClick: (() -> Void)?
+
+    private var startMouse = NSPoint.zero
+    private var startOrigin = NSPoint.zero
+    private var lastX: CGFloat = 0
+    private var dragging = false
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDragged(with event: NSEvent) {
+        let m = NSEvent.mouseLocation
+        if !dragging, hypot(m.x - startMouse.x, m.y - startMouse.y) > 3 {
+            dragging = true
+            onDragStart?()
+        }
+        guard dragging else { return }
+        window?.setFrameOrigin(NSPoint(x: startOrigin.x + m.x - startMouse.x,
+                                       y: startOrigin.y + m.y - startMouse.y))
+        onDrag?(m.x - lastX)
+        lastX = m.x
+    }
+
+    override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { onRightClick?(event); return }
+        startMouse = NSEvent.mouseLocation
+        startOrigin = window?.frame.origin ?? .zero
+        lastX = startMouse.x
+        dragging = false
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragging { onDragEnd?() }
+        else if let r = dotRect?(), r.contains(convert(event.locationInWindow, from: nil)) { onDotClick?() }
+        else { onClick?() }
+        dragging = false
+    }
+}
+
+// MARK: - App
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let mood = Mood()
+    var panel: BuddyPanel!
+    var touch: TouchView!
+    var statusItem: NSStatusItem!
+    var loginItem: NSMenuItem!
+
+    /// Zone du personnage dans la fenêtre (coordonnées AppKit, origine en bas à gauche).
+    var bodyRect: NSRect {
+        let c = NSPoint(x: Layout.bodyCenter.x, y: Layout.size.height - Layout.bodyCenter.y)
+        let h = mood.skin.hit
+        return NSRect(x: c.x - h.width / 2, y: c.y - h.height / 2, width: h.width, height: h.height)
+    }
+
+    /// Dossier tenu à jour par les hooks de Claude Code : un fichier par session qui travaille.
+    let statusDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon")
+    /// Un fichier par session qui attend une réponse (question, permission).
+    let attentionDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon-attention")
+
+    var lastMouse = NSPoint.zero
+    var lastMove = Date()
+    var dragging = false
+    var faceTimer: DispatchWorkItem?
+    var bubbleTimer: DispatchWorkItem?
+    var workingUntil: Date?        // animation de secours si aucun hook ne répond
+    var hookWorking = false
+    var lastStatusCheck = Date.distantPast
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        registerHotKey()
+        if CommandLine.arguments.contains("--gallery") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showGallery() }
+        }
+        let size = NSSize(width: Layout.size.width, height: Layout.size.height)
+        panel = BuddyPanel(contentRect: NSRect(origin: .zero, size: size),
+                           styleMask: [.borderless, .nonactivatingPanel],
+                           backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.delegate = self
+
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        let host = FirstMouseHost(rootView: Buddy(mood: mood))
+        host.frame = container.bounds
+        container.addSubview(host)
+
+        touch = TouchView(frame: bodyRect)
+        touch.onRightClick = { [weak self] e in self?.showSkinMenu(e) }
+        touch.onDotClick = { [weak self] in self?.openWaitingSession() }
+        touch.dotRect = { [weak self] in
+            guard let self, self.mood.attention else { return nil }
+            let h = self.mood.skin.hit
+            // Coin haut-droit de la zone, un peu élargi pour viser facilement.
+            return NSRect(x: h.width - 22, y: h.height - 22, width: 22, height: 22)
+        }
+        touch.onClick = { [weak self] in self?.clicked() }
+        touch.onDragStart = { [weak self] in self?.dragStarted() }
+        touch.onDrag = { [weak self] dx in self?.mood.tilt = max(-14, min(14, Double(-dx) * 1.5)) }
+        touch.onDragEnd = { [weak self] in self?.dragEnded() }
+        container.addSubview(touch)
+        panel.contentView = container
+
+        mood.onSubmit = { [weak self] text in self?.submit(text) }
+        mood.onCancel = { [weak self] in self?.closeInput() }
+        mood.onOpenLink = { [weak self] in self?.openLastConversation() }
+        mood.onMic = { [weak self] in self?.toggleDictation() }
+        mood.onCloseCard = { [weak self] in self?.closeCard() }
+        mood.onOpenInClaude = { [weak self] in self?.openInClaude() }
+        mood.onHistory = { [weak self] in self?.openHistory() }
+        mood.onCloseHistory = { [weak self] in self?.closeHistory() }
+        mood.onPickConversation = { [weak self] c in self?.pickConversation(c) }
+        mood.onNewMessage = { [weak self] in
+            guard let self else { return }
+            self.pomChat.reset()
+            self.clicked()
+            self.mood.target = self.lastTarget ?? .chat
+        }
+        mood.onQuickMic = { [weak self] in
+            guard let self else { return }
+            self.mood.target = self.lastTarget ?? .chat
+            self.toggleDictation()
+        }
+
+        if panel.setFrameUsingName("CompagnonV4") {
+            let old = panel.frame
+            if old.height != size.height {      // ancienne fenêtre : garder Pom au même endroit
+                panel.setFrameOrigin(NSPoint(x: old.minX, y: old.minY - ((size.height - Layout.bodyCenter.y) - old.height / 2)))
+            }
+        } else if let screen = NSScreen.main {
+            let v = screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x: v.maxX - 110 - Layout.bodyCenter.x,
+                                         y: v.minY + 108 - (size.height - Layout.bodyCenter.y)))
+        }
+        panel.setContentSize(size)
+        panel.setFrameAutosaveName("CompagnonV4")
+        panel.orderFrontRegardless()
+
+        setupMenu()
+        startLoop()
+        if CommandLine.arguments.contains("--demo-bubble") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.say("C'est parti dans le chat", link: .chat, for: 30)
+            }
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--demo-ask"), i + 1 < CommandLine.arguments.count {
+            let q = CommandLine.arguments[i + 1]
+            let look = CommandLine.arguments.contains("--demo-look")
+            if CommandLine.arguments.contains("--demo-history") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.openHistory() }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.askPom(q, look: look) }
+        }
+        scheduleBlink()
+    }
+
+    // MARK: Menu
+
+    func setupMenu() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: "Compagnon")
+        let menu = NSMenu()
+        let toggle = NSMenuItem(title: "Masquer", action: #selector(toggleVisible(_:)), keyEquivalent: "m")
+        toggle.keyEquivalentModifierMask = [.control]
+        toggle.target = self
+        toggleItem = toggle
+        menu.addItem(toggle)
+        loginItem = NSMenuItem(title: "Ouvrir au démarrage", action: #selector(toggleLogin), keyEquivalent: "")
+        loginItem.target = self
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(loginItem)
+        let gal = NSMenuItem(title: "Choisir un personnage…", action: #selector(showGallery), keyEquivalent: "")
+        gal.target = self
+        menu.addItem(gal)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quitter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        statusItem.menu = menu
+    }
+
+    var toggleItem: NSMenuItem?
+    private var hotKeyRefs: [EventHotKeyRef?] = []
+
+    @objc func toggleVisible(_ item: NSMenuItem) { toggleCompanion() }
+
+    /// Masque ou réaffiche le compagnon (menu ou Ctrl+M).
+    func toggleCompanion() {
+        if panel.isVisible { closeInput(); panel.orderOut(nil); toggleItem?.title = "Afficher" }
+        else { panel.orderFrontRegardless(); toggleItem?.title = "Masquer" }
+    }
+
+    /// Raccourcis globaux, actifs dans toutes les apps :
+    /// Ctrl+M masque/affiche, Ctrl+I parle à Pom (Chat), Ctrl+U (Code), Ctrl+Option+I (Chat avec l'œil).
+    func registerHotKey() {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
+            guard let userData, let event else { return noErr }
+            var hk = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+            let me = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+            DispatchQueue.main.async {
+                switch hk.id {
+                case 2: me.openPom(.chat, look: false)
+                case 3: me.openPom(.code, look: false)
+                case 4: me.openPom(.chat, look: true)
+                default: me.toggleCompanion()
+                }
+            }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        let keys: [(Character, Int, UInt32, UInt32)] = [
+            ("m", kVK_ANSI_M, UInt32(controlKey), 1),
+            ("i", kVK_ANSI_I, UInt32(controlKey), 2),
+            ("u", kVK_ANSI_U, UInt32(controlKey), 3),
+            ("i", kVK_ANSI_I, UInt32(controlKey | optionKey), 4),
+        ]
+        for (char, fallback, mods, n) in keys {
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: OSType(0x434F4D50), id: n) // 'COMP'
+            RegisterEventHotKey(keyCode(for: char) ?? UInt32(fallback), mods, id, GetApplicationEventTarget(), 0, &ref)
+            hotKeyRefs.append(ref)
+        }
+    }
+
+    /// Ouvre la bulle de Pom directement en Chat ou en Code (et allume l'œil si demandé).
+    func openPom(_ target: Target, look: Bool) {
+        if !panel.isVisible { panel.orderFrontRegardless(); toggleItem?.title = "Masquer" }
+        closeHistory()
+        if !mood.inputOpen { clicked() }
+        else { NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil) }
+        mood.target = target
+        mood.lookScreen = look && target == .chat
+    }
+
+    /// Touche qui tape ce caractère sur le clavier actuel (AZERTY, QWERTY…).
+    private func keyCode(for char: Character) -> UInt32? {
+        guard let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { raw -> UInt32? in
+            guard let layout = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+            for code in 0..<128 {
+                var dead: UInt32 = 0, len = 0
+                var chars = [UniChar](repeating: 0, count: 4)
+                UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+                               OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars)
+                if len == 1, String(utf16CodeUnits: chars, count: 1) == String(char) { return UInt32(code) }
+            }
+            return nil
+        }
+    }
+
+    @objc func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+            else { try SMAppService.mainApp.register() }
+        } catch { NSSound.beep() }
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    // MARK: Boucle : regard, survol, sommeil, travail
+
+    func startLoop() {
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    func tick() {
+        guard panel.isVisible else { return }
+        checkWorking()
+
+        let m = NSEvent.mouseLocation
+        let f = panel.frame
+        let body = bodyRect.offsetBy(dx: f.minX, dy: f.minY)
+        let inside = body.contains(m)
+
+        // Hors du personnage (et sans bulle ouverte), les clics passent à travers.
+        placeBubbles()
+        // Hors du personnage et de la bulle de saisie, les clics passent à travers.
+        let overInput = mood.inputOpen && inputRect().insetBy(dx: -30, dy: -40).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+        let overSpeech = mood.bubble != nil && mood.bubbleLink != nil
+            && speechRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+        let overCard = mood.card != nil && !mood.inputOpen
+            && cardRect().insetBy(dx: -4, dy: -4).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+        if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard) }
+
+        if m != lastMouse {
+            lastMouse = m
+            lastMove = Date()
+            if mood.face == .sleeping { wakeUp() }
+        }
+
+        if mood.face == .normal, !dragging, !mood.inputOpen, Date().timeIntervalSince(lastMove) > 90 {
+            mood.face = .sleeping
+            mood.look = .zero
+        }
+
+        if inside != mood.hovered, !dragging {
+            mood.hovered = inside
+            if inside, mood.face == .normal { mood.face = .happy }
+            if !inside, mood.face == .happy, faceTimer == nil, !mood.inputOpen { mood.face = .normal }
+        }
+
+        guard mood.face != .sleeping, mood.face != .working else { return }
+        let dx = m.x - body.midX, dy = m.y - body.midY
+        let dist = max(hypot(dx, dy), 1)
+        let reach = min(dist / 220, 1)
+        let target = CGSize(width: (dx / dist) * 7 * reach, height: -(dy / dist) * 5 * reach)
+        if abs(target.width - mood.look.width) > 0.3 || abs(target.height - mood.look.height) > 0.3 {
+            mood.look = target
+        }
+    }
+
+    var speechWidth: CGFloat = 0
+    /// Rectangle de la bulle de parole dans la fenêtre (coordonnées AppKit).
+    func speechRect() -> NSRect {
+        let cy = Layout.size.height - (mood.speechBelow ? Layout.belowY(mood.skin) : Layout.aboveY(mood.skin))
+        return NSRect(x: Layout.bodyCenter.x + mood.speechShift - speechWidth / 2, y: cy - 16, width: speechWidth, height: 32)
+    }
+
+    /// Rectangle de la carte dans la fenêtre (coordonnées AppKit).
+    func cardRect() -> NSRect {
+        let w = Layout.cardSize(mood.card).width, h = Layout.cardSize(mood.card).height
+        let y = mood.inputAbove ? Layout.aboveY(mood.skin) - Layout.cardLift(mood.card) : Layout.belowY(mood.skin) + Layout.cardLift(mood.card)
+        let cy = Layout.size.height - y
+        return NSRect(x: Layout.bodyCenter.x + mood.inputShift - w / 2, y: cy - h / 2, width: w, height: h)
+    }
+
+    /// Rectangle de la bulle de saisie dans la fenêtre (coordonnées AppKit).
+    func inputRect() -> NSRect {
+        let w = Layout.inputSize.width, h = Layout.inputSize.height
+        let cy = Layout.size.height - (mood.inputAbove ? Layout.aboveY(mood.skin) : Layout.belowY(mood.skin))
+        return NSRect(x: Layout.bodyCenter.x + mood.inputShift - w / 2, y: cy - h / 2, width: w, height: h)
+    }
+
+    /// Décale les bulles (ou les passe de l'autre côté) pour qu'elles restent dans l'écran.
+    func placeBubbles() {
+        let f = panel.frame
+        guard let vf = (panel.screen ?? NSScreen.screens.first(where: { $0.frame.intersects(f) }) ?? NSScreen.main)?.visibleFrame
+        else { return }
+        let margin: CGFloat = 8
+        let cx = f.minX + Layout.bodyCenter.x
+
+        func shift(halfWidth: CGFloat) -> CGFloat {
+            var d: CGFloat = 0
+            if cx - halfWidth < vf.minX + margin { d = vf.minX + margin - (cx - halfWidth) }
+            if cx + halfWidth > vf.maxX - margin { d = vf.maxX - margin - (cx + halfWidth) }
+            let room = Layout.size.width / 2 - halfWidth - 4      // ne pas sortir de la fenêtre
+            return max(-room, min(room, d.rounded()))
+        }
+        func screenY(_ y: CGFloat) -> CGFloat { f.minY + Layout.size.height - y }
+
+        // Bulle de saisie : dessous, sauf si elle passe sous le bas de l'écran.
+        let ih = Layout.cardSize(mood.card).height
+        let above = screenY(Layout.belowY(mood.skin)) - ih < vf.minY + margin
+        let iShift = shift(halfWidth: max(Layout.inputSize.width, Layout.cardSize(mood.card).width) / 2)
+        if above != mood.inputAbove { mood.inputAbove = above }
+        if iShift != mood.inputShift { mood.inputShift = iShift }
+
+        // Bulle de parole : au-dessus, sauf si elle dépasse en haut.
+        if let text = mood.bubble {
+            let w = (text as NSString).size(withAttributes: [.font: Layout.speechFont]).width + 26
+                + (mood.bubbleLink != nil ? 36 : 0)
+            speechWidth = w
+            let below = screenY(Layout.aboveY(mood.skin)) + 16 > vf.maxY - margin
+            let sShift = shift(halfWidth: w / 2)
+            if below != mood.speechBelow { mood.speechBelow = below }
+            if sShift != mood.speechShift { mood.speechShift = sShift }
+        }
+    }
+
+    /// Vrai si une session Claude Code travaille (fichier récent dans le dossier).
+    func anySessionWorking() -> Bool { anyRecent(in: statusDir, maxAge: 600) }
+
+    func anyRecent(in folder: URL, maxAge: TimeInterval) -> Bool {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return false }
+        let now = Date()
+        for name in names where !name.hasPrefix(".") {
+            let path = folder.appendingPathComponent(name).path
+            guard let d = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { continue }
+            if now.timeIntervalSince(d) < maxAge { return true }
+            try? fm.removeItem(atPath: path)   // session interrompue : on oublie
+        }
+        return false
+    }
+
+    /// Il travaille tant que Claude Code travaille (via les hooks), sinon quelques
+    /// secondes après un envoi.
+    func checkWorking() {
+        let now = Date()
+        if now.timeIntervalSince(lastStatusCheck) > 0.5 {
+            lastStatusCheck = now
+            let wasWorking = hookWorking
+            hookWorking = anySessionWorking()
+            let waiting = anyRecent(in: attentionDir, maxAge: 3600)
+            if waiting != mood.attention {
+                mood.attention = waiting
+                if waiting { hopOnce() }
+            }
+            if hookWorking { workingUntil = nil }
+            refreshCard()
+            if wasWorking && !hookWorking && !mood.attention { finishedWork() }
+        }
+        let fallback = workingUntil.map { now < $0 } ?? false
+        if workingUntil != nil && !fallback { workingUntil = nil; finishedWork() }
+
+        let shouldWork = (hookWorking || fallback || pomThinking) && !dragging && !mood.inputOpen && !mood.attention
+        if shouldWork, mood.face != .working {
+            faceTimer?.cancel(); faceTimer = nil
+            mood.face = .working
+            if mood.bubbleLink == nil { mood.bubble = nil }
+        } else if !shouldWork, mood.face == .working {
+            mood.face = .normal
+        }
+    }
+
+    func finishedWork() {
+        guard !mood.inputOpen else { return }
+        mood.face = .happy
+        hopOnce()
+        if mood.card == nil { say(mood.skin.doneLines.randomElement() ?? "C'est fini !", link: .code, for: 8) }
+        setFace(.normal, after: 2)
+    }
+
+    func wakeUp() {
+        mood.face = .surprised
+        hopOnce()
+        say(mood.skin.wakeLine)
+        setFace(.normal, after: 0.7)
+    }
+
+    // MARK: Choix du personnage (clic droit)
+
+    func showSkinMenu(_ event: NSEvent) {
+        closeInput()
+        let menu = NSMenu()
+        let gal = NSMenuItem(title: "Voir tous les personnages…", action: #selector(showGallery), keyEquivalent: "")
+        gal.target = self
+        menu.addItem(gal)
+        menu.addItem(.separator())
+        for skin in Skin.allCases {
+            let item = NSMenuItem(title: "\(skin.nickname) — \(skin.name)", action: #selector(pickSkin(_:)), keyEquivalent: "")
+            item.toolTip = skin.trait
+            let sub = NSMutableAttributedString(string: skin.nickname + "  ", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
+            sub.append(NSAttributedString(string: skin.name + " · " + skin.trait,
+                                          attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]))
+            item.attributedTitle = sub
+            item.target = self
+            item.representedObject = skin.rawValue
+            item.state = skin == mood.skin ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let styleItem = NSMenuItem(title: "Style de \(mood.skin.nickname)", action: nil, keyEquivalent: "")
+        let styleMenu = NSMenu()
+        for look in Look.allCases {
+            let item = NSMenuItem(title: look.name, action: #selector(pickStyle(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = look.rawValue
+            item.state = look == mood.style ? .on : .off
+            styleMenu.addItem(item)
+        }
+        styleItem.submenu = styleMenu
+        menu.addItem(styleItem)
+        if mood.skin == .classic {
+            let pomItem = NSMenuItem(title: "Couleur de Pom", action: nil, keyEquivalent: "")
+            let pomMenu = NSMenu()
+            for color in PomColor.allCases {
+                let item = NSMenuItem(title: color.name, action: #selector(pickPomColor(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = color.rawValue
+                item.state = color == mood.pomColor ? .on : .off
+                item.image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+                    color.nsColor.setFill(); NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).fill()
+                    NSColor.black.withAlphaComponent(0.15).setStroke(); NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).stroke()
+                    return true
+                }
+                pomMenu.addItem(item)
+            }
+            pomItem.submenu = pomMenu
+            menu.addItem(pomItem)
+        }
+        let colors = NSMenuItem(title: "Couleur du Mac", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for color in MacColor.allCases {
+            let item = NSMenuItem(title: color.name, action: #selector(pickMacColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = color.rawValue
+            item.state = color == mood.macColor ? .on : .off
+            let img = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { r in
+                color.nsColor.setFill(); NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).fill()
+                NSColor.black.withAlphaComponent(0.15).setStroke(); NSBezierPath(ovalIn: r.insetBy(dx: 0.5, dy: 0.5)).stroke()
+                return true
+            }
+            item.image = img
+            sub.addItem(item)
+        }
+        colors.submenu = sub
+        menu.addItem(colors)
+        panel.ignoresMouseEvents = false
+        NSMenu.popUpContextMenu(menu, with: event, for: touch)
+    }
+
+    @objc func pickSkin(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let skin = Skin(rawValue: raw) else { return }
+        applySkin(skin)
+    }
+
+    func applySkin(_ skin: Skin) {
+        guard skin != mood.skin else { hopOnce(); return }
+        UserDefaults.standard.set(skin.rawValue, forKey: "skin")
+        mood.skin = skin
+        galleryModel?.sync(from: mood)
+        touch.frame = bodyRect
+        hopOnce()
+        mood.face = .happy
+        say(skin.hello)
+        setFace(.normal, after: 2.4)
+    }
+
+    /// Ouvre, dans Claude, les sessions qui attendent une réponse.
+    func openWaitingSession() {
+        hopOnce()
+        if let url = URL(string: "claude://code/needs-input") { NSWorkspace.shared.open(url) }
+    }
+
+    @objc func pickStyle(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let look = Look(rawValue: raw) else { return }
+        applyStyle(look, for: mood.skin)
+    }
+
+    func applyStyle(_ look: Look, for skin: Skin) {
+        mood.styles[skin.rawValue] = look.rawValue
+        UserDefaults.standard.set(mood.styles, forKey: "styles")
+        galleryModel?.sync(from: mood)
+        if skin == mood.skin { hopOnce() }
+    }
+
+    // MARK: Galerie
+
+    var galleryWindow: NSWindow?
+    var galleryModel: GalleryModel?
+
+    @objc func showGallery() {
+        closeInput()
+        if galleryWindow == nil {
+            let model = GalleryModel(current: mood)
+            model.onPick = { [weak self] skin in self?.applySkin(skin) }
+            model.onStyle = { [weak self] skin, look in self?.applyStyle(look, for: skin) }
+            model.onPomColor = { [weak self] color in self?.applyPomColor(color) }
+            let host = NSHostingView(rootView: GalleryView(model: model))
+            let win = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                               styleMask: [.titled, .closable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
+            win.titlebarAppearsTransparent = true
+            win.titleVisibility = .hidden
+            win.isMovableByWindowBackground = true
+            win.isReleasedWhenClosed = false
+            win.contentView = host
+            win.center()
+            galleryWindow = win
+            galleryModel = model
+        }
+        galleryModel?.sync(from: mood)
+        NSApp.activate(ignoringOtherApps: true)
+        galleryWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func pickPomColor(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let color = PomColor(rawValue: raw) else { return }
+        applyPomColor(color)
+    }
+
+    func applyPomColor(_ color: PomColor) {
+        UserDefaults.standard.set(color.rawValue, forKey: "pomColor")
+        mood.pomColor = color
+        galleryModel?.sync(from: mood)
+    }
+
+    @objc func pickMacColor(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let color = MacColor(rawValue: raw) else { return }
+        UserDefaults.standard.set(raw, forKey: "macColor")
+        mood.macColor = color
+        galleryModel?.sync(from: mood)
+        // On montre le Mac une seconde pour voir la couleur.
+        if mood.face != .working {
+            workingUntil = workingUntil ?? Date().addingTimeInterval(2.5)
+        }
+    }
+
+    // MARK: Bulle de saisie
+
+    func clicked() {
+        if mood.historyOpen { closeHistory(); return }
+        if mood.inputOpen { closeInput(); return }
+        hopOnce()
+        mood.face = .happy
+        mood.bubble = nil
+        panel.allowKey = true
+        panel.ignoresMouseEvents = false
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        placeBubbles()
+        mood.inputOpen = true
+    }
+
+    func closeInput() {
+        guard mood.inputOpen else { return }
+        dictation.stop()
+        mood.inputOpen = false
+        mood.target = nil
+        panel.allowKey = false
+        if panel.isKeyWindow { panel.resignKey() }
+        if mood.face == .happy && !mood.hovered { mood.face = .normal }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        closeInput()
+    }
+
+    func submit(_ text: String) {
+        let chat = mood.target == .chat
+        if chat, pomChat.available {
+            mood.draft = ""
+            closeInput()
+            lastTarget = .chat
+            let words = text.lowercased()
+            let look = mood.lookScreen || ["écran", "ecran", "regarde"].contains { words.contains($0) }
+            mood.lookScreen = false
+            askPom(text, look: look)
+            return
+        }
+        var comps = URLComponents()
+        comps.scheme = "claude"
+        comps.host = chat ? "claude.ai" : "code"
+        comps.path = "/new"
+        comps.queryItems = [URLQueryItem(name: "q", value: text)]
+        guard let url = comps.url else { NSSound.beep(); return }
+
+        mood.draft = ""
+        closeInput()
+        lastTarget = chat ? .chat : .code
+        NSWorkspace.shared.open(url)
+        if !chat { pomCodePrompt = text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if chat {
+            cardDismissed = nil
+            chatCard = Card(title: oneLine(text), detail: "Envoyé dans le chat · touche pour voir la réponse", done: false, target: .chat)
+            chatCardAt = Date()
+            refreshCard()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, self.mood.card == nil else { return }
+                self.say("C'est parti dans Code", link: .code, for: 6)
+            }
+        }
+        autoSend()
+        // Sans hook, il « travaille » une vingtaine de secondes.
+        if !chat, !hookWorking { workingUntil = Date().addingTimeInterval(20) }
+    }
+
+    /// Appuie sur Entrée dans Claude une fois la demande pré-remplie, pour l'envoyer tout de suite.
+    /// Il faut autoriser Compagnon dans Réglages Système › Confidentialité › Accessibilité.
+    func autoSend() {
+        // Ne demander l'accès qu'une seule fois ; ensuite, rester silencieux s'il est refusé.
+        let asked = UserDefaults.standard.bool(forKey: "axAsked")
+        guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": !asked] as CFDictionary) else {
+            UserDefaults.standard.set(true, forKey: "axAsked")
+            return
+        }
+        let claudeID = "com.anthropic.claudefordesktop"
+        let start = Date()
+        func attempt() {
+            if let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == claudeID {
+                // Laisse le temps à la zone de saisie de se remplir.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeID else { return }
+                    let src = CGEventSource(stateID: .hidSystemState)
+                    for down in [true, false] {
+                        CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: down)?.post(tap: .cghidEventTap)
+                    }
+                }
+            } else if Date().timeIntervalSince(start) < 5 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: attempt)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: attempt)
+    }
+
+    // MARK: Glisser et petites réactions
+
+    func dragStarted() {
+        dragging = true
+        panel.ignoresMouseEvents = false
+        faceTimer?.cancel(); faceTimer = nil
+        mood.face = .surprised
+        mood.bubble = nil
+    }
+
+    func dragEnded() {
+        dragging = false
+        mood.tilt = 0
+        hopOnce()
+        mood.face = .happy
+        setFace(.normal, after: 1.0)
+    }
+
+    func setFace(_ face: Face, after delay: Double) {
+        faceTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.faceTimer = nil
+            if self.mood.face == .working { return }
+            self.mood.face = (face == .normal && (self.mood.hovered || self.mood.inputOpen)) ? .happy : face
+        }
+        faceTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func say(_ text: String, link: Target? = nil, for duration: Double = 2.6) {
+        bubbleTimer?.cancel()
+        mood.bubble = text
+        mood.bubbleLink = link
+        placeBubbles()
+        let work = DispatchWorkItem { [weak self] in self?.mood.bubble = nil }
+        bubbleTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    // MARK: Retour à la conversation et dictée
+
+    /// Dernier endroit où on a parlé à Claude : le chat ou Code.
+    var lastTarget: Target? {
+        get { UserDefaults.standard.string(forKey: "lastTarget").map { $0 == "chat" ? .chat : .code } }
+        set { UserDefaults.standard.set(newValue == .chat ? "chat" : "code", forKey: "lastTarget") }
+    }
+
+    /// Clic sur la bulle : rouvre Claude là où on en était.
+    func openLastConversation() {
+        if mood.bubbleLink == nil, mood.card?.local == true, mood.card?.target == .code {
+            openCodeSession(cardCodeSession); return
+        }
+        if mood.bubbleLink == nil, mood.card?.local == true {
+            clicked()
+            mood.target = .chat
+            return
+        }
+        let target = mood.bubbleLink ?? mood.card?.target ?? lastTarget ?? .code
+        bubbleTimer?.cancel()
+        mood.bubble = nil
+        hopOnce()
+        if target == .code, let url = URL(string: "claude://code/continue?session=last&source=desktop_action") {
+            NSWorkspace.shared.open(url)
+        } else if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") {
+            NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+
+    let dictation = Dictation()
+    let pomChat = PomChat()
+    var pomThinking = false
+    /// Dernière demande envoyée à Code par Pom : seule celle-ci s'affiche dans la carte.
+    var pomCodePrompt: String?
+
+    /// Ouvre un nouveau chat Claude prérempli avec la conversation tenue avec Pom.
+    let pomHistory = PomHistory()
+    /// Session Code de la carte affichée, quand elle vient de l'historique.
+    var cardCodeSession: String?
+
+    func openHistory() {
+        closeInput()
+        bubbleTimer?.cancel()
+        mood.bubble = nil
+        mood.conversations = pomHistory.items
+        mood.historyOpen = true
+        mood.card = Card(title: "", detail: "", done: true, target: .chat, local: true)   // place réservée
+        placeBubbles()
+    }
+
+    func closeHistory() {
+        guard mood.historyOpen else { return }
+        mood.historyOpen = false
+        mood.card = nil
+        refreshCard()
+    }
+
+    func pickConversation(_ c: PomConversation) {
+        mood.historyOpen = false
+        cardDismissed = nil
+        let last = c.turns.last
+        chatCard = Card(title: oneLine(last?.q ?? c.title), detail: oneLine(last?.a ?? ""), done: true,
+                        target: c.kind == "code" ? .code : .chat, local: true)
+        chatCardAt = Date()
+        if c.kind == "code" {
+            cardCodeSession = c.session
+        } else {
+            cardCodeSession = nil
+            pomChat.resume(c)
+        }
+        mood.card = nil
+        refreshCard()
+        hopOnce()
+    }
+
+    func openInClaude() {
+        if mood.card?.target == .code { openCodeSession(cardCodeSession); closeCard(); return }
+        openPomChatInClaude()
+    }
+
+    /// Ouvre dans l'onglet Code la session qui porte ce numéro (sinon la dernière).
+    func openCodeSession(_ cli: String?) {
+        var target = "last"
+        if let cli {
+            let root = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+            let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+                .compactMap { $0 as? URL }.filter { $0.lastPathComponent.hasPrefix("local_") } ?? []
+            for f in files {
+                guard let d = try? Data(contentsOf: f),
+                      let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+                let ids = [j["cliSessionId"] as? String] + ((j["priorCliSessionIds"] as? [String]) ?? []).map { Optional($0) }
+                if ids.contains(cli), let sid = j["sessionId"] as? String { target = sid; break }
+            }
+        }
+        if let url = URL(string: "claude://code/continue?session=\(target)&source=desktop_action") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openPomChatInClaude() {
+        var text = "Je continue ici une conversation commencée avec Pom :\n"
+        for turn in pomChat.history.suffix(6) {
+            text += "\nMoi : \(turn.question)\nPom : \(turn.answer)\n"
+        }
+        text += "\n"
+        var comps = URLComponents()
+        comps.scheme = "claude"; comps.host = "claude.ai"; comps.path = "/new"
+        comps.queryItems = [URLQueryItem(name: "q", value: text)]
+        guard let url = comps.url else { NSSound.beep(); return }
+        NSWorkspace.shared.open(url)
+        closeCard()
+    }
+
+    /// Pose la question à Claude et affiche la réponse dans la carte, sans ouvrir l'app.
+    func askPom(_ text: String, look: Bool = false) {
+        cardDismissed = nil
+        cardCodeSession = nil
+        chatCard = Card(title: oneLine(text), detail: look ? "Je regarde ton écran…" : "Réflexion…",
+                        done: false, target: .chat, local: true)
+        chatCardAt = Date()
+        pomThinking = true
+        refreshCard()
+        guard look else { sendToPom(text, image: nil); return }
+        captureScreen { [weak self] image in
+            guard let self else { return }
+            guard let image else {
+                self.pomThinking = false
+                self.chatCard?.detail = "Autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran, puis redemande-moi."
+                self.chatCard?.done = true
+                self.refreshCard()
+                return
+            }
+            self.sendToPom(text, image: image)
+        }
+    }
+
+    /// Prend une capture de l'écran où se trouve Pom, sans Pom lui-même.
+    func captureScreen(_ done: @escaping (Data?) -> Void) {
+        guard CGPreflightScreenCaptureAccess() else {
+            CGRequestScreenCaptureAccess()      // macOS montre la demande une fois
+            done(nil); return
+        }
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon-chat")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let raw = dir.appendingPathComponent("ecran.png").path
+        let small = dir.appendingPathComponent("ecran.jpg").path
+        let screens = NSScreen.screens
+        let index = (panel.screen.flatMap { s in screens.firstIndex(of: s) } ?? 0) + 1
+        panel.alphaValue = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).async {
+                func run(_ tool: String, _ args: [String]) {
+                    let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args
+                    p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+                    try? p.run(); p.waitUntilExit()
+                }
+                run("/usr/sbin/screencapture", ["-x", "-D", String(index), raw])
+                DispatchQueue.main.async { self?.panel.alphaValue = 1 }
+                run("/usr/bin/sips", ["-Z", "1600", "-s", "format", "jpeg", raw, "--out", small])
+                let data = FileManager.default.contents(atPath: small)
+                try? FileManager.default.removeItem(atPath: raw)
+                try? FileManager.default.removeItem(atPath: small)
+                DispatchQueue.main.async { done(data) }
+            }
+        }
+    }
+
+    func sendToPom(_ text: String, image: Data?) {
+        if image != nil { chatCard?.detail = "Réflexion…"; refreshCard() }
+        pomChat.ask(text, image: image) { [weak self] answer, ok in
+            guard let self else { return }
+            self.pomThinking = false
+            self.chatCard?.detail = ok ? self.oneLine(answer) : answer
+            if ok, let id = self.pomChat.conversationID {
+                self.pomHistory.record(id: id, kind: "chat", session: self.pomChat.currentSession, question: text, answer: answer)
+            }
+            self.chatCard?.done = true
+            self.refreshCard()
+            self.mood.face = ok ? .happy : .normal
+            self.hopOnce()
+            self.setFace(.normal, after: 1.5)
+        }
+    }
+
+    // MARK: Carte de la dernière demande
+
+    let cardDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon-card")
+    var cardDismissed: Date?        // date de la demande que l'on a fermée
+    var chatCard: Card?
+    var chatCardAt: Date?
+    var replyCache: (key: String, text: String)?
+
+    func closeCard() {
+        cardDismissed = Date()
+        mood.card = nil
+    }
+
+    func oneLine(_ text: String) -> String {
+        text.replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func readJSON(_ name: String) -> (json: [String: Any], date: Date)? {
+        let url = cardDir.appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        else { return nil }
+        return (obj, date)
+    }
+
+    /// Dernier texte écrit par Claude dans la conversation.
+    func lastReply(transcript: String) -> String? {
+        guard let h = FileHandle(forReadingAtPath: transcript) else { return nil }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > 400_000 ? size - 400_000 : 0)
+        guard let data = try? h.readToEnd(), let text = String(data: data, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n").reversed() {
+            guard line.contains("\"assistant\""),
+                  let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  d["type"] as? String == "assistant",
+                  let msg = d["message"] as? [String: Any],
+                  let content = msg["content"] as? [[String: Any]] else { continue }
+            let parts = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
+            if let last = parts.last, !last.isEmpty { return last }
+        }
+        return nil
+    }
+
+    /// Met la carte à jour à partir des fichiers écrits par le hook.
+    func refreshCard() {
+        if mood.historyOpen { return }
+        var best: (card: Card, date: Date)?
+        if let p = readJSON("prompt.json"), let prompt = p.json["prompt"] as? String,
+           !prompt.hasPrefix("<"), let sent = pomCodePrompt,
+           prompt.trimmingCharacters(in: .whitespacesAndNewlines) == sent {
+            let sid = p.json["session_id"] as? String
+            var card = Card(title: oneLine(prompt), detail: "Réflexion…", done: false, target: .code)
+            if let st = readJSON("stop.json"), st.date >= p.date, st.json["session_id"] as? String == sid {
+                card.done = true
+                let key = "\(sid ?? "")-\(st.date.timeIntervalSince1970)"
+                if replyCache?.key != key {
+                    let reply = (st.json["last_assistant_message"] as? String)
+                        ?? (st.json["transcript_path"] as? String).flatMap(lastReply) ?? "C'est fini !"
+                    replyCache = (key, oneLine(reply))
+                    if st.json["last_assistant_message"] != nil || st.json["transcript_path"] != nil {
+                        pomHistory.record(id: "code-" + (sid ?? key), kind: "code", session: sid,
+                                          question: prompt.trimmingCharacters(in: .whitespacesAndNewlines), answer: reply)
+                    }
+                }
+                card.detail = replyCache?.text ?? "C'est fini !"
+            } else if mood.attention {
+                card.detail = "Claude attend ta réponse"
+            }
+            best = (card, p.date)
+        }
+        if let c = chatCard, let at = chatCardAt, best == nil || at > best!.date { best = (c, at) }
+
+        guard let best, Date().timeIntervalSince(best.date) < 3 * 3600,
+              cardDismissed.map({ $0 < best.date }) ?? true else {
+            if mood.card != nil { mood.card = nil }
+            return
+        }
+        if mood.card != best.card {
+            mood.card = best.card
+            placeBubbles()
+        }
+    }
+
+    func toggleDictation() {
+        if mood.listening { dictation.stop(); return }
+        let before = mood.draft.trimmingCharacters(in: .whitespaces)
+        dictation.onText = { [weak self] heard in
+            self?.mood.draft = before.isEmpty ? heard : before + " " + heard
+        }
+        dictation.onState = { [weak self] on in self?.mood.listening = on }
+        dictation.start()
+    }
+
+    func hopOnce() {
+        mood.hop = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { self.mood.hop = false }
+    }
+
+    func scheduleBlink() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 2.5...6)) { [weak self] in
+            guard let self else { return }
+            self.mood.blink = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13) {
+                self.mood.blink = false
+                self.scheduleBlink()
+            }
+        }
+    }
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    app.run()
+}
+
+// MARK: - Dictée
+
+/// Transforme la voix en texte (en français), directement sur le Mac.
+final class Dictation {
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-FR"))
+    var onText: ((String) -> Void)?
+    var onState: ((Bool) -> Void)?
+
+    func start() {
+        SFSpeechRecognizer.requestAuthorization { status in
+            DispatchQueue.main.async {
+                guard status == .authorized else { NSSound.beep(); return }
+                AVCaptureDevice.requestAccess(for: .audio) { ok in
+                    DispatchQueue.main.async { if ok { self.begin() } else { NSSound.beep() } }
+                }
+            }
+        }
+    }
+
+    private func begin() {
+        guard let recognizer, recognizer.isAvailable, task == nil else { NSSound.beep(); return }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        request = req
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            req.append(buffer)
+        }
+        engine.prepare()
+        do { try engine.start() } catch { stop(); NSSound.beep(); return }
+        onState?(true)
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let result { self.onText?(result.bestTranscription.formattedString) }
+                if error != nil || result?.isFinal == true { self.stop() }
+            }
+        }
+    }
+
+    func stop() {
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio(); request = nil
+        task?.cancel(); task = nil
+        onState?(false)
+    }
+}
+
+// MARK: - Chat direct avec Pom
+
+/// Pose les questions à Claude avec le programme « claude » livré dans l'app Claude.
+final class PomChat {
+    private var sessionID: String?
+    private var lastAt: Date?
+    private let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon-chat")
+
+    /// Le programme le plus récent installé par l'app Claude.
+    var binary: String? {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Claude/claude-code").path
+        let fm = FileManager.default
+        let versions = ((try? fm.contentsOfDirectory(atPath: root)) ?? [])
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        for v in versions {
+            for build in (try? fm.contentsOfDirectory(atPath: root + "/" + v)) ?? [] {
+                let path = "\(root)/\(v)/\(build)/claude.app/Contents/MacOS/claude"
+                if fm.isExecutableFile(atPath: path) { return path }
+            }
+        }
+        return nil
+    }
+    var available: Bool { binary != nil }
+
+    private(set) var history: [(question: String, answer: String)] = []
+
+    /// Conversation de l'historique en cours (nouvelle après 30 min ou « Nouveau message »).
+    private(set) var conversationID: String?
+    var currentSession: String? { sessionID }
+
+    func reset() { sessionID = nil; lastAt = nil; history = []; conversationID = nil }
+
+    /// Reprend une conversation de l'historique : la prochaine question la continue.
+    func resume(_ c: PomConversation) {
+        sessionID = c.session
+        lastAt = Date()
+        conversationID = c.id
+        history = c.turns.map { ($0.q, $0.a) }
+    }
+
+    func ask(_ question: String, image: Data? = nil, done: @escaping (String, Bool) -> Void) {
+        guard let bin = binary else { done("Claude n'est pas installé.", false); return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // La question part en JSON sur l'entrée standard, avec la capture d'écran s'il y en a une.
+        var content: [[String: Any]] = []
+        if let image {
+            content.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg",
+                                                         "data": image.base64EncodedString()]])
+        }
+        content.append(["type": "text", "text": image == nil ? question
+                        : question + "\n\n(Ci-dessus, une capture de mon écran prise à l'instant.)"])
+        let message: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
+        guard var input = try? JSONSerialization.data(withJSONObject: message) else { done("Erreur interne.", false); return }
+        input.append(0x0A)
+        var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    "--tools", "", "--strict-mcp-config",
+                    "--setting-sources", "project",
+                    "--append-system-prompt", "Tu es Pom, un petit compagnon posé sur le bureau du Mac. Réponds en français, de façon courte et naturelle (1 à 4 phrases), sans titres, sans listes et sans mise en forme Markdown."]
+        if let id = sessionID, let at = lastAt, Date().timeIntervalSince(at) < 30 * 60 { args += ["--resume", id] }
+        else { history = []; conversationID = nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = args
+        p.currentDirectoryURL = dir
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let user = NSUserName()
+        p.environment = ["HOME": home, "USER": user, "LOGNAME": user, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "fr_FR.UTF-8"]
+        let out = Pipe(), inp = Pipe()
+        p.standardOutput = out
+        p.standardInput = inp
+        p.standardError = FileHandle.nullDevice
+        DispatchQueue.global(qos: .userInitiated).async {
+            do { try p.run() } catch {
+                DispatchQueue.main.async { done("Je n'arrive pas à joindre Claude.", false) }
+                return
+            }
+            DispatchQueue.global().async {
+                inp.fileHandleForWriting.write(input)
+                try? inp.fileHandleForWriting.close()
+            }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            // Une ligne JSON par évènement ; la dernière de type « result » porte la réponse.
+            let json = String(decoding: data, as: UTF8.self).split(separator: "\n").reversed()
+                .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+                .first { $0["type"] as? String == "result" }
+            DispatchQueue.main.async {
+                guard let json, let result = json["result"] as? String else {
+                    done("Je n'arrive pas à joindre Claude.", false); return
+                }
+                if json["is_error"] as? Bool == true {
+                    done(result.contains("login") ? "Connecte-toi d'abord à Claude (claude auth login)." : result, false)
+                    return
+                }
+                self.sessionID = json["session_id"] as? String ?? self.sessionID
+                self.lastAt = Date()
+                self.history.append((question, result))
+                if self.conversationID == nil { self.conversationID = UUID().uuidString }
+                done(result, true)
+            }
+        }
+    }
+}
