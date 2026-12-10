@@ -736,6 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.orderFrontRegardless()
 
         setupMenu()
+        setupWakeWord()
         startLoop()
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.checkForUpdate() }
         Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { [weak self] _ in
@@ -1169,6 +1170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sizeMenu.addItem(reset)
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
+        let hey = NSMenuItem(title: "Répondre à « Hey Pom »", action: #selector(toggleHeyPom), keyEquivalent: "")
+        hey.target = self
+        hey.state = heyPomOn ? .on : .off
+        hey.toolTip = "Pom écoute en continu (point orange du micro) et répond quand tu dis « Hey Pom » suivi de ta question."
+        menu.addItem(hey)
         addMemoryItems(to: menu)
         panel.ignoresMouseEvents = false
         NSMenu.popUpContextMenu(menu, with: event, for: touch)
@@ -1502,6 +1508,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     let dictation = Dictation()
+    let wakeWord = WakeWord()
+    var heyPomOn: Bool { UserDefaults.standard.bool(forKey: "heyPom") }
+
+    func setupWakeWord() {
+        wakeWord.onWake = { [weak self] in
+            guard let self else { return }
+            self.hopOnce()
+            self.mood.face = .happy
+            self.say("Oui ? Je t'écoute…", for: 6)
+        }
+        wakeWord.onPartial = { [weak self] text in
+            guard let self, !text.isEmpty else { return }
+            self.say(text, for: 6)
+        }
+        wakeWord.onQuestion = { [weak self] text in
+            guard let self else { return }
+            let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !q.isEmpty else {
+                self.say("Je n'ai rien entendu", for: 2.5)
+                self.setFace(.normal, after: 2.5)
+                return
+            }
+            self.mood.bubble = nil
+            self.mood.target = .chat
+            self.submit(q)
+        }
+        if heyPomOn { wakeWord.start() }
+    }
+
+    @objc func toggleHeyPom() {
+        let on = !heyPomOn
+        UserDefaults.standard.set(on, forKey: "heyPom")
+        if on {
+            wakeWord.start()
+            say("Dis « Hey Pom » pour me parler", for: 4)
+        } else {
+            wakeWord.stop()
+        }
+    }
     let pomChat = PomChat()
     var pomThinking = false
     /// Dernière demande envoyée à Code par Pom : seule celle-ci s'affiche dans la carte.
@@ -1746,11 +1791,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func toggleDictation() {
         if mood.listening { dictation.stop(); return }
+        wakeWord.stop()
         let before = mood.draft.trimmingCharacters(in: .whitespaces)
         dictation.onText = { [weak self] heard in
             self?.mood.draft = before.isEmpty ? heard : before + " " + heard
         }
-        dictation.onState = { [weak self] on in self?.mood.listening = on }
+        dictation.onState = { [weak self] on in
+            guard let self else { return }
+            self.mood.listening = on
+            if !on, self.heyPomOn { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.wakeWord.start() } }
+        }
         dictation.start()
     }
 
@@ -1838,6 +1888,124 @@ final class Dictation {
         request?.endAudio(); request = nil
         task?.cancel(); task = nil
         onState?(false)
+    }
+}
+
+// MARK: - « Hey Pom »
+
+/// Écoute en continu, sur le Mac, et prévient quand on dit « Hey Pom » suivi d'une question.
+final class WakeWord {
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-FR"))
+    private var running = false
+    private var restartWork: DispatchWorkItem?
+    private var silenceWork: DispatchWorkItem?
+    private var heardWake = false
+    /// Le mot d'appel vient d'être entendu.
+    var onWake: (() -> Void)?
+    /// Ce qui est dit après « Hey Pom », au fil de la phrase.
+    var onPartial: ((String) -> Void)?
+    /// La question complète, après un court silence (vide si rien n'a suivi).
+    var onQuestion: ((String) -> Void)?
+
+    private static let wake = try! NSRegularExpression(
+        pattern: "\\b(hey|hé|hé|he|eh|é|et|ok|allô|allo)[ ,]*(pom|pomme|paume|pome|pomm|bom|bomme)\\b[ ,.!?]*",
+        options: [.caseInsensitive])
+
+    func start() {
+        guard !running else { return }
+        running = true
+        SFSpeechRecognizer.requestAuthorization { status in
+            DispatchQueue.main.async {
+                guard status == .authorized, self.running else { self.running = false; return }
+                AVCaptureDevice.requestAccess(for: .audio) { ok in
+                    DispatchQueue.main.async { if ok && self.running { self.begin() } else { self.running = false } }
+                }
+            }
+        }
+    }
+
+    func stop() {
+        running = false
+        restartWork?.cancel(); silenceWork?.cancel()
+        teardown()
+    }
+
+    private func teardown() {
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio(); request = nil
+        task?.cancel(); task = nil
+        heardWake = false
+    }
+
+    private func begin() {
+        guard running, let recognizer, recognizer.isAvailable else { scheduleRestart(after: 5); return }
+        teardown()
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        request = req
+        let input = engine.inputNode
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
+            req.append(buffer)
+        }
+        engine.prepare()
+        do { try engine.start() } catch { scheduleRestart(after: 5); return }
+        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self, self.running else { return }
+                if let result { self.heard(result.bestTranscription.formattedString) }
+                if error != nil || result?.isFinal == true {
+                    if self.heardWake { self.finish() } else { self.scheduleRestart(after: 0.3) }
+                }
+            }
+        }
+        // Une reconnaissance dure au plus une minute : on repart à neuf avant.
+        scheduleRestart(after: 50)
+    }
+
+    private func scheduleRestart(after delay: Double) {
+        restartWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.running, !self.heardWake else { return }
+            self.begin()
+        }
+        restartWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    private var question = ""
+
+    private func heard(_ text: String) {
+        let ns = text as NSString
+        let matches = Self.wake.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard let last = matches.last else { return }
+        let after = ns.substring(from: last.range.location + last.range.length).trimmingCharacters(in: .whitespaces)
+        if !heardWake {
+            heardWake = true
+            restartWork?.cancel()
+            onWake?()
+        }
+        question = after
+        onPartial?(after)
+        // Fin de la question : 1,6 s sans nouveau mot (4 s si rien n'a encore été dit).
+        silenceWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.finish() }
+        silenceWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + (after.isEmpty ? 4 : 1.6), execute: w)
+    }
+
+    private func finish() {
+        guard heardWake else { return }
+        silenceWork?.cancel()
+        let q = question
+        question = ""
+        teardown()
+        onQuestion?(q)
+        if running { scheduleRestart(after: 0.5) }
     }
 }
 
