@@ -1550,13 +1550,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func sendToPom(_ text: String, image: Data?) {
         if image != nil { chatCard?.detail = "Réflexion…"; refreshCard() }
-        pomChat.ask(text, image: image) { [weak self] answer, ok in
+        pomChat.ask(text, image: image, fast: voiceTurn) { [weak self] answer, ok in
             guard let self else { return }
             self.pomThinking = false
             let spoken = self.voiceTurn
             self.voiceTurn = false
             if ok, self.speakAloud {
-                self.voice.speak(answer) { [weak self] in if spoken { self?.listenAgain() } }
+                if spoken { self.talkBack(answer) } else { self.voice.speak(answer) {} }
             }
             self.chatCard?.detail = ok ? self.oneLine(answer) : answer
             if ok, let id = self.pomChat.conversationID {
@@ -1663,6 +1663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         dictation.onText = { [weak self] heard in
             self?.mood.draft = before.isEmpty ? heard : before + " " + heard
             self?.dictated = true
+            if self?.voice.speaking == true { self?.voice.stop() }     // on lui coupe la parole
             self?.armSilence(after: 1.6)
         }
         dictation.onState = { [weak self] on in
@@ -1687,13 +1688,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// Après avoir parlé, Pom se remet à écouter pour la suite.
-    func listenAgain() {
-        guard speakAloud, !mood.inputOpen else { return }
-        clicked()
+    /// Pom répond à voix haute en écoutant déjà : parler par-dessus le fait taire, comme en appel.
+    func talkBack(_ text: String) {
+        if !mood.inputOpen { clicked() }
         mood.target = .chat
-        toggleDictation()
-        armSilence(after: 8)
+        if !mood.listening { toggleDictation() }
+        voice.speakLive(text) { [weak self] in self?.armSilence(after: 8) }
     }
 
     func hopOnce() {
@@ -1725,7 +1725,7 @@ MainActor.assumeIsolated {
 
 /// Transforme la voix en texte (en français), directement sur le Mac.
 final class Dictation {
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine { PomAudio.shared.engine }
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-FR"))
@@ -1748,13 +1748,14 @@ final class Dictation {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         request = req
+        PomAudio.shared.prepare()
         let input = engine.inputNode
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
             req.append(buffer)
         }
-        engine.prepare()
-        do { try engine.start() } catch { stop(); NSSound.beep(); return }
+        PomAudio.shared.listening = true
+        guard PomAudio.shared.start() else { stop(); NSSound.beep(); return }
         onState?(true)
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             DispatchQueue.main.async {
@@ -1766,8 +1767,9 @@ final class Dictation {
     }
 
     func stop() {
-        if engine.isRunning { engine.stop() }
         engine.inputNode.removeTap(onBus: 0)
+        PomAudio.shared.listening = false
+        PomAudio.shared.stopIfIdle()
         request?.endAudio(); request = nil
         task?.cancel(); task = nil
         onState?(false)
@@ -1779,7 +1781,7 @@ final class Dictation {
 /// Lit les réponses avec la voix du système (`say`), celle choisie dans Contenu énoncé.
 final class Voice {
     private var proc: Process?
-    var speaking: Bool { proc?.isRunning == true }
+    var speaking: Bool { proc?.isRunning == true || liveSpeaking }
 
     func speak(_ text: String, done: @escaping () -> Void) {
         stop()
@@ -1798,11 +1800,79 @@ final class Voice {
         do { try p.run(); proc = p } catch { NSSound.beep() }
     }
 
+    /// Même voix, mais jouée dans le moteur du micro : l'annulation d'écho l'efface de ce que le micro entend.
+    private var live = 0
+    private(set) var liveSpeaking = false
+    func speakLive(_ text: String, done: @escaping () -> Void) {
+        stop()
+        live += 1
+        let token = live
+        liveSpeaking = true
+        let plain = String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isEmojiPresentation && $0.value != 0xFE0F }))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("pom-voix.wav")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        p.arguments = ["-o", file.path, "--file-format=WAVE", "--data-format=LEF32@48000", "--", plain]
+        p.terminationHandler = { [weak self] ended in
+            DispatchQueue.main.async {
+                guard let self, self.live == token else { return }
+                self.proc = nil
+                let audio = PomAudio.shared
+                guard ended.terminationStatus == 0, let f = try? AVAudioFile(forReading: file), audio.start() else {
+                    self.liveSpeaking = false; return
+                }
+                audio.player.scheduleFile(f, at: nil, completionCallbackType: .dataPlayedBack) { _ in
+                    DispatchQueue.main.async {
+                        guard self.live == token else { return }
+                        self.liveSpeaking = false
+                        audio.stopIfIdle()
+                        done()
+                    }
+                }
+                audio.player.play()
+            }
+        }
+        do { try p.run(); proc = p } catch { liveSpeaking = false; NSSound.beep() }
+    }
+
     func stop() {
+        live += 1
+        liveSpeaking = false
+        if PomAudio.shared.player.isPlaying { PomAudio.shared.player.stop() }
         let p = proc
         proc = nil
         p?.terminate()
     }
+}
+
+/// Un seul moteur audio pour le micro et la voix de Pom, avec annulation d'écho.
+final class PomAudio {
+    static let shared = PomAudio()
+    let engine = AVAudioEngine()
+    let player = AVAudioPlayerNode()
+    private var ready = false
+
+    func prepare() {
+        guard !ready else { return }
+        ready = true
+        try? engine.inputNode.setVoiceProcessingEnabled(true)
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode,
+                       format: AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+    }
+
+    func start() -> Bool {
+        prepare()
+        if engine.isRunning { return true }
+        engine.prepare()
+        return (try? engine.start()) != nil
+    }
+
+    /// Coupe le moteur quand plus personne ne parle ni n'écoute.
+    func stopIfIdle() {
+        if engine.isRunning, !player.isPlaying, !listening { engine.stop() }
+    }
+    var listening = false
 }
 
 // MARK: - Chat direct avec Pom
@@ -1847,7 +1917,7 @@ final class PomChat {
         history = c.turns.map { ($0.q, $0.a) }
     }
 
-    func ask(_ question: String, image: Data? = nil, done: @escaping (String, Bool) -> Void) {
+    func ask(_ question: String, image: Data? = nil, fast: Bool = false, done: @escaping (String, Bool) -> Void) {
         guard let bin = binary else { done("Claude n'est pas installé.", false); return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // La question part en JSON sur l'entrée standard, avec la capture d'écran s'il y en a une.
@@ -1865,6 +1935,7 @@ final class PomChat {
                     "--tools", "", "--strict-mcp-config",
                     "--setting-sources", "project",
                     "--append-system-prompt", system]
+        if fast { args += ["--model", "haiku"] }      // à voix haute, la vitesse compte plus que tout
         if let id = sessionID, let at = lastAt, Date().timeIntervalSince(at) < 30 * 60 { args += ["--resume", id] }
         else { history = []; conversationID = nil }
         let p = Process()
