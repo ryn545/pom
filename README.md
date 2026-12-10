@@ -1,4 +1,4 @@
-# Pom — un petit compagnon pour Claude sur Mac
+# Pom — un petit compagnon pour Claude sur Mac et Windows
 
 Pom vit en bas à droite de ton écran. Il suit le travail de Claude Code (il tape sur son Mac quand Claude travaille, lève la main quand Claude attend ta réponse), te montre la dernière réponse dans une carte, et tu peux lui parler directement.
 
@@ -21,7 +21,13 @@ Le script construit l'app dans `~/Applications/Compagnon.app`, installe un hook 
 | Ctrl + Option + I | Pom regarde ton écran pour répondre |
 | Ctrl + M | masquer / afficher Pom |
 
+Sélectionne du texte n'importe où : une petite bulle de Pom apparaît au-dessus, au milieu de la sélection, pour le **corriger**, le **reformuler** ou l'**expliquer**. Pour ça, autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Accessibilité.
+
 Le bouton horloge de sa bulle ouvre l'historique de vos conversations. Pour que Pom voie l'écran, autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran.
+
+## Mises à jour
+
+Pom regarde chaque jour s'il existe une nouvelle version sur GitHub. Si oui, sa bulle affiche « Une mise à jour de Pom est prête » et reste là jusqu'à ce que tu choisisses : un clic l'installe (Pom se reconstruit et se relance, tes réglages sont gardés), la petite croix la refuse, et Pom ne la proposera plus. Il ne reparlera que de la version suivante. Si tu as installé Pom avant cette fonction, relance une dernière fois la commande d'installation.
 
 ## Windows
 
