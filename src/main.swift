@@ -732,12 +732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         panel.setContentSize(size)
         panel.setFrameAutosaveName("CompagnonV4")   // restaure le cadre sauvé, d'où la vérification après
-        // Pom hors de l'écran (fenêtre agrandie, écran débranché) : le remettre en bas à droite.
-        let pom = NSPoint(x: panel.frame.minX + Layout.bodyCenter.x, y: panel.frame.minY + size.height - Layout.bodyCenter.y)
-        if !NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: 20, dy: 20).contains(pom) }), let screen = NSScreen.main {
-            let v = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: v.maxX - 110 - Layout.bodyCenter.x, y: v.minY + 108 - (size.height - Layout.bodyCenter.y)))
-        }
+        keepOnScreen(animated: false)
         panel.orderFrontRegardless()
 
         setupMenu()
@@ -1252,6 +1247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         UserDefaults.standard.set(Double(v), forKey: "pomScale")
         mood.pomScale = v
         touch.frame = bodyRect
+        keepOnScreen(animated: false)
     }
 
     @objc func pickPomColor(_ item: NSMenuItem) {
@@ -1384,8 +1380,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.bubble = nil
     }
 
+    /// Pom sorti de l'écran (glissé trop loin, écran débranché) : le ramener au bord le plus proche.
+    func keepOnScreen(animated: Bool) {
+        let f = panel.frame
+        let h = mood.skin.hit
+        let pom = NSPoint(x: f.minX + Layout.bodyCenter.x, y: f.minY + Layout.size.height - Layout.bodyCenter.y)
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(pom) }) ?? NSScreen.main
+        guard let v = screen?.visibleFrame else { return }
+        let mx = h.width / 2 + 8, my = h.height / 2 + 8
+        let x = min(max(pom.x, v.minX + mx), v.maxX - mx)
+        let y = min(max(pom.y, v.minY + my), v.maxY - my - mood.skin.topExtra)
+        guard x != pom.x || y != pom.y else { return }
+        let origin = NSPoint(x: x - Layout.bodyCenter.x, y: y - (Layout.size.height - Layout.bodyCenter.y))
+        if animated {
+            NSAnimationContext.runAnimationGroup { c in
+                c.duration = 0.3
+                panel.animator().setFrameOrigin(origin)
+            }
+        } else {
+            panel.setFrameOrigin(origin)
+        }
+    }
+
     func dragEnded() {
         dragging = false
+        keepOnScreen(animated: true)
         mood.tilt = 0
         hopOnce()
         mood.face = .happy
