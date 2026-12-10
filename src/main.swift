@@ -666,7 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         container.addSubview(touch)
         panel.contentView = container
 
-        mood.onSubmit = { [weak self] text in self?.submit(text) }
+        mood.onSubmit = { [weak self] text in self?.voiceTurn = false; self?.submit(text) }
         mood.onCancel = { [weak self] in self?.closeInput() }
         mood.onOpenLink = { [weak self] in self?.openLastConversation() }
         mood.onDismissUpdate = { [weak self] in self?.dismissUpdate() }
@@ -748,6 +748,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let gal = NSMenuItem(title: "Choisir un personnage…", action: #selector(showGallery), keyEquivalent: "")
         gal.target = self
         menu.addItem(gal)
+        let talk = NSMenuItem(title: "Répondre à voix haute", action: #selector(toggleSpeak(_:)), keyEquivalent: "")
+        talk.target = self
+        talk.state = speakAloud ? .on : .off
+        menu.addItem(talk)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quitter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
@@ -826,6 +830,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return nil
         }
+    }
+
+    /// Quand on parle à Pom, il répond à voix haute puis réécoute (voix du système : Siri si elle est choisie).
+    var speakAloud: Bool {
+        get { UserDefaults.standard.object(forKey: "speakAloud") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "speakAloud") }
+    }
+
+    @objc func toggleSpeak(_ item: NSMenuItem) {
+        speakAloud.toggle()
+        item.state = speakAloud ? .on : .off
+        if !speakAloud { voice.stop() }
     }
 
     @objc func toggleLogin() {
@@ -1177,6 +1193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // MARK: Bulle de saisie
 
     func clicked() {
+        if voice.speaking { voice.stop(); return }      // toucher Pom le fait taire
         if mood.historyOpen { closeHistory(); return }
         if mood.inputOpen { closeInput(); return }
         hopOnce()
@@ -1381,6 +1398,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     let dictation = Dictation()
+    let voice = Voice()
+    /// La question vient d'être dite à voix haute : Pom répondra de même.
+    var voiceTurn = false
+    var silenceTimer: Timer?
     let pomChat = PomChat()
     var pomThinking = false
     /// Dernière demande envoyée à Code par Pom : seule celle-ci s'affiche dans la carte.
@@ -1524,6 +1545,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pomChat.ask(text, image: image) { [weak self] answer, ok in
             guard let self else { return }
             self.pomThinking = false
+            let spoken = self.voiceTurn
+            self.voiceTurn = false
+            if ok, spoken, self.speakAloud {
+                self.voice.speak(answer) { [weak self] in self?.listenAgain() }
+            }
             self.chatCard?.detail = ok ? self.oneLine(answer) : answer
             if ok, let id = self.pomChat.conversationID {
                 self.pomHistory.record(id: id, kind: "chat", session: self.pomChat.currentSession, question: text, answer: answer)
@@ -1628,9 +1654,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let before = mood.draft.trimmingCharacters(in: .whitespaces)
         dictation.onText = { [weak self] heard in
             self?.mood.draft = before.isEmpty ? heard : before + " " + heard
+            self?.armSilence(after: 1.6)
         }
-        dictation.onState = { [weak self] on in self?.mood.listening = on }
+        dictation.onState = { [weak self] on in
+            self?.mood.listening = on
+            if !on { self?.silenceTimer?.invalidate() }
+        }
         dictation.start()
+    }
+
+    /// En mode voix, un silence envoie la question ; sans rien entendre, la conversation s'arrête.
+    func armSilence(after delay: TimeInterval) {
+        guard speakAloud, mood.target == .chat, pomChat.available else { return }
+        silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.mood.listening else { return }
+                let text = self.mood.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty { self.closeInput(); return }
+                self.voiceTurn = true
+                self.submit(text)
+            }
+        }
+    }
+
+    /// Après avoir parlé, Pom se remet à écouter pour la suite.
+    func listenAgain() {
+        guard speakAloud, !mood.inputOpen else { return }
+        clicked()
+        mood.target = .chat
+        toggleDictation()
+        armSilence(after: 8)
     }
 
     func hopOnce() {
@@ -1708,6 +1762,35 @@ final class Dictation {
         request?.endAudio(); request = nil
         task?.cancel(); task = nil
         onState?(false)
+    }
+}
+
+// MARK: - Voix
+
+/// Lit les réponses avec la voix du système (`say`), celle choisie dans Contenu énoncé.
+final class Voice {
+    private var proc: Process?
+    var speaking: Bool { proc?.isRunning == true }
+
+    func speak(_ text: String, done: @escaping () -> Void) {
+        stop()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        p.arguments = ["--", text]
+        p.terminationHandler = { [weak self] ended in
+            DispatchQueue.main.async {
+                guard let self, self.proc === ended else { return }    // arrêté exprès : pas de suite
+                self.proc = nil
+                if ended.terminationStatus == 0 { done() }
+            }
+        }
+        do { try p.run(); proc = p } catch { NSSound.beep() }
+    }
+
+    func stop() {
+        let p = proc
+        proc = nil
+        p?.terminate()
     }
 }
 
