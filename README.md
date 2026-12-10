@@ -23,6 +23,16 @@ Le script construit l'app dans `~/Applications/Compagnon.app`, installe un hook 
 
 Le bouton horloge de sa bulle ouvre l'historique de vos conversations. Pour que Pom voie l'écran, autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran.
 
+## Windows
+
+La même commande marche sur Windows : lancez-la dans **Git Bash** (installé avec [Git for Windows](https://git-scm.com/download/win), que Claude Code utilise déjà). Il faut aussi le [SDK .NET 8](https://dotnet.microsoft.com/download/dotnet/8.0) pour construire Pom.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ryn545/pom/main/install.sh | bash
+```
+
+Raccourcis : `Ctrl+Alt+I` parler à Pom, `Ctrl+Alt+U` écrire à Claude Code, `Ctrl+Alt+M` afficher/masquer. L'icône près de l'horloge permet aussi de le cacher ou de le quitter. Pas encore sur Windows : les autres personnages, la retouche de texte sélectionné, la dictée et le regard sur l'écran. Le code est dans `windows/` (C# / WPF).
+
 ## Désinstaller
 
 ```bash

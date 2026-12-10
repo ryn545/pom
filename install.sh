@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installe Pom, le petit compagnon de Claude, sur ce Mac.
+# Installe Pom, le petit compagnon de Claude, sur Mac ou Windows (dans Git Bash).
 #   curl -fsSL https://raw.githubusercontent.com/ryn545/pom/main/install.sh | bash
 set -euo pipefail
 
@@ -8,16 +8,6 @@ APP="$HOME/Applications/Compagnon.app"
 HOOK="$HOME/.claude/hooks/compagnon.sh"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
-
-[ "$(uname)" = Darwin ] || { echo "Pom ne fonctionne que sur macOS."; exit 1; }
-
-# Le compilateur Swift vient des outils de ligne de commande d'Apple.
-if ! xcrun --find swiftc >/dev/null 2>&1; then
-  say "Il faut d'abord les outils de ligne de commande d'Apple."
-  xcode-select --install 2>/dev/null || true
-  echo "Une fenêtre d'installation vient de s'ouvrir. Une fois terminé, relance cette commande."
-  exit 1
-fi
 
 # Sources : le dossier local si on lance le script depuis le dépôt, sinon GitHub.
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
@@ -28,6 +18,23 @@ else
   say "Téléchargement de Pom…"
   curl -fsSL "https://github.com/$REPO/archive/refs/heads/main.tar.gz" | tar -xz -C "$tmp"
   SRC="$(ls -d "$tmp"/*/ | head -1)"
+fi
+
+# Sur Windows (Git Bash), on passe la main à l'installateur PowerShell.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$SRC/windows/install.ps1")"
+    exit $? ;;
+  Darwin) ;;
+  *) echo "Pom fonctionne sur macOS et Windows."; exit 1 ;;
+esac
+
+# Le compilateur Swift vient des outils de ligne de commande d'Apple.
+if ! xcrun --find swiftc >/dev/null 2>&1; then
+  say "Il faut d'abord les outils de ligne de commande d'Apple."
+  xcode-select --install 2>/dev/null || true
+  echo "Une fenêtre d'installation vient de s'ouvrir. Une fois terminé, relance cette commande."
+  exit 1
 fi
 
 say "Construction de l'app (environ une minute)…"
