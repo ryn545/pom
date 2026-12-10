@@ -77,7 +77,9 @@ final class Mood: ObservableObject {
     @Published var lookScreen = false
     var onMic: (() -> Void)?
     var onQuickMic: (() -> Void)?
-    @Published var card: Card?
+    @Published var card: Card? { didSet { if card == nil { cardExpanded = false } } }
+    /// Carte de réponse agrandie en hauteur (bouton en bas à gauche).
+    @Published var cardExpanded = false { didSet { Layout.expanded = cardExpanded } }
     var onCloseCard: (() -> Void)?
     var onNewMessage: (() -> Void)?
     var onOpenInClaude: (() -> Void)?
@@ -155,7 +157,7 @@ struct HistoryRow: View {
                 .fill(Color.primary.opacity(hover ? 0.07 : 0)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoverGlow())
         .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
         .help(conv.kind == "code" ? "Revoir cette demande à Code" : "Reprendre cette conversation avec Pom")
     }
@@ -163,18 +165,41 @@ struct HistoryRow: View {
 
 /// Mise en page fixe (coordonnées SwiftUI, origine en haut à gauche).
 enum Layout {
-    static let size = CGSize(width: 560, height: 420)
-    static let bodyCenter = CGPoint(x: 280, y: 210)
+    // Fenêtre haute pour laisser la place à la carte agrandie, au-dessus comme en dessous.
+    static let size = CGSize(width: 560, height: 820)
+    static let bodyCenter = CGPoint(x: 280, y: 410)
     /// Centre d'une bulle au-dessus / en dessous, selon la taille du personnage.
     static func aboveY(_ s: Skin) -> CGFloat { bodyCenter.y - s.hit.height / 2 - s.topExtra - 33 }
     static func belowY(_ s: Skin) -> CGFloat { bodyCenter.y + s.hit.height / 2 + 43 }
     static let inputSize = CGSize(width: 300, height: 34)
     static let cardSize = CGSize(width: 300, height: 64)
     static let tallCardSize = CGSize(width: 320, height: 156)
-    static func cardSize(_ c: Card?) -> CGSize { c?.local == true && c?.done == true ? tallCardSize : cardSize }
+    static let expandedCardSize = CGSize(width: 320, height: 300)
+    /// Reflet de `Mood.cardExpanded`, lu par les calculs de place.
+    static var expanded = false
+    static func cardSize(_ c: Card?) -> CGSize {
+        c?.local == true && c?.done == true ? (expanded ? expandedCardSize : tallCardSize) : cardSize
+    }
     /// Décalage de la carte, plus haute que la bulle de saisie.
     static func cardLift(_ c: Card?) -> CGFloat { (cardSize(c).height - inputSize.height) / 2 }
     static let speechFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+}
+
+/// Bouton qui s'illumine un peu au survol de la souris.
+struct HoverGlow: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { GlowBody(configuration: configuration) }
+    private struct GlowBody: View {
+        let configuration: Configuration
+        @State private var hovered = false
+        var body: some View {
+            configuration.label
+                .overlay(Capsule().fill(Color.white.opacity(hovered ? 0.14 : 0)).allowsHitTesting(false))
+                .brightness(hovered ? 0.08 : 0)
+                .opacity(configuration.isPressed ? 0.7 : 1)
+                .onHover { hovered = $0 }
+                .animation(.easeOut(duration: 0.15), value: hovered)
+        }
+    }
 }
 
 struct Buddy: View {
@@ -233,6 +258,7 @@ struct Buddy: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.bubble)
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.inputOpen)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood.card)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood.cardExpanded)
         .animation(.spring(response: 0.32, dampingFraction: 0.8), value: mood.target)
         .onChange(of: mood.target) { _, t in
             if t != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true } }
@@ -285,15 +311,36 @@ struct Buddy: View {
                     smallIcon("xmark", help: "Fermer") { mood.onCloseCard?() }
                 }
             }
-            Text(card.detail)
-                .font(.system(size: 12, weight: .regular, design: .rounded))
-                .foregroundStyle(.secondary)
-                .lineLimit(card.local && card.done ? 6 : 2).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: card.local && card.done ? .topLeading : .leading)
+            if card.local && card.done {
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(card.detail)
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
                 .frame(maxHeight: .infinity, alignment: .topLeading)
-                .opacity(card.done ? 1 : 0.85)
+            } else {
+                Text(card.detail)
+                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(2).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .opacity(card.done ? 1 : 0.85)
+            }
             if card.local && card.done {
                 HStack {
+                    Button { mood.cardExpanded.toggle() } label: {
+                        Image(systemName: mood.cardExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.primary.opacity(0.07)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(HoverGlow())
+                    .help(mood.cardExpanded ? "Réduire la fenêtre" : "Agrandir la fenêtre")
                     Spacer()
                     Button { mood.onOpenInClaude?() } label: {
                         HStack(spacing: 4) {
@@ -306,14 +353,14 @@ struct Buddy: View {
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
                         .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(HoverGlow())
                     .help("Ouvrir cette conversation dans la fenêtre Claude")
                 }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(width: Layout.cardSize(card).width, height: Layout.cardSize(card).height)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -345,7 +392,7 @@ struct Buddy: View {
                 }
             }
         }
-        .frame(width: Layout.tallCardSize.width, height: Layout.tallCardSize.height)
+        .frame(width: Layout.cardSize(mood.card).width, height: Layout.cardSize(mood.card).height)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
@@ -360,7 +407,7 @@ struct Buddy: View {
                 .background(Circle().fill(Color.primary.opacity(0.06)))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoverGlow())
         .help(help)
     }
 
@@ -373,7 +420,7 @@ struct Buddy: View {
                 .background(Circle().fill(Color.primary.opacity(0.07)))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoverGlow())
         .help(help)
     }
 
@@ -388,7 +435,7 @@ struct Buddy: View {
             .background(Capsule().fill(Color.primary.opacity(0.07)))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoverGlow())
     }
 
     private var inputBubble: some View {
@@ -400,7 +447,7 @@ struct Buddy: View {
                     .frame(width: 20, height: 20)
                     .background(Circle().fill(Color.primary.opacity(0.07)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HoverGlow())
             .help("Changer entre Code et Chat")
             Button { mood.onHistory?() } label: {
                 Image(systemName: "clock")
@@ -409,7 +456,7 @@ struct Buddy: View {
                     .frame(width: 20, height: 20)
                     .background(Circle().fill(Color.primary.opacity(0.07)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HoverGlow())
             .help("Conversations passées")
             TextField(mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft)
                 .textFieldStyle(.plain)
@@ -426,7 +473,7 @@ struct Buddy: View {
                         .background(Circle().fill(Color.primary.opacity(mood.lookScreen ? 0.12 : 0.07)))
                         .animation(.easeInOut(duration: 0.2), value: mood.lookScreen)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HoverGlow())
                 .help(mood.lookScreen ? "Pom regardera ton écran" : "Montrer l'écran à Pom")
             }
             Button { mood.onMic?() } label: {
@@ -437,7 +484,7 @@ struct Buddy: View {
                     .frame(width: 22, height: 22)
                     .background(Circle().fill(Color.primary.opacity(mood.listening ? 0.12 : 0.07)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HoverGlow())
             .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
             Button(action: send) {
                 Image(systemName: "arrow.up")
@@ -447,7 +494,7 @@ struct Buddy: View {
                     .background(Circle().fill(mood.draft.trimmingCharacters(in: .whitespaces).isEmpty
                                               ? Color.gray.opacity(0.5) : Color(red: 0.85, green: 0.47, blue: 0.34)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HoverGlow())
         }
         .padding(.leading, 6).padding(.trailing, 6).padding(.vertical, 6)
         .frame(width: Layout.inputSize.width)
@@ -571,9 +618,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var workingUntil: Date?        // animation de secours si aucun hook ne répond
     var hookWorking = false
     var lastStatusCheck = Date.distantPast
+    /// Le mini Pom qui apparaît quand on sélectionne du texte (Selection.swift).
+    var selection: SelectionHelper?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         registerHotKey()
+        selection = SelectionHelper(app: self)
         if CommandLine.arguments.contains("--gallery") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showGallery() }
         }
@@ -641,7 +691,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                          y: v.minY + 108 - (size.height - Layout.bodyCenter.y)))
         }
         panel.setContentSize(size)
-        panel.setFrameAutosaveName("CompagnonV4")
+        panel.setFrameAutosaveName("CompagnonV4")   // restaure le cadre sauvé, d'où la vérification après
+        // Pom hors de l'écran (fenêtre agrandie, écran débranché) : le remettre en bas à droite.
+        let pom = NSPoint(x: panel.frame.minX + Layout.bodyCenter.x, y: panel.frame.minY + size.height - Layout.bodyCenter.y)
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: 20, dy: 20).contains(pom) }), let screen = NSScreen.main {
+            let v = screen.visibleFrame
+            panel.setFrameOrigin(NSPoint(x: v.maxX - 110 - Layout.bodyCenter.x, y: v.minY + 108 - (size.height - Layout.bodyCenter.y)))
+        }
         panel.orderFrontRegardless()
 
         setupMenu()
@@ -734,6 +790,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func openPom(_ target: Target, look: Bool) {
         if !panel.isVisible { panel.orderFrontRegardless(); toggleItem?.title = "Masquer" }
         closeHistory()
+        // Même raccourci une 2e fois : on referme la barre (un autre raccourci change juste de mode).
+        if mood.inputOpen, mood.target == target, mood.lookScreen == (look && target == .chat) { closeInput(); return }
         if !mood.inputOpen { clicked() }
         else { NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil) }
         mood.target = target
@@ -1621,6 +1679,7 @@ final class PomChat {
     }
     var available: Bool { binary != nil }
 
+    var system = "Tu es Pom, un petit compagnon posé sur le bureau du Mac. Réponds en français, de façon courte et naturelle (1 à 4 phrases), sans titres, sans listes et sans mise en forme Markdown."
     private(set) var history: [(question: String, answer: String)] = []
 
     /// Conversation de l'historique en cours (nouvelle après 30 min ou « Nouveau message »).
@@ -1654,7 +1713,7 @@ final class PomChat {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--tools", "", "--strict-mcp-config",
                     "--setting-sources", "project",
-                    "--append-system-prompt", "Tu es Pom, un petit compagnon posé sur le bureau du Mac. Réponds en français, de façon courte et naturelle (1 à 4 phrases), sans titres, sans listes et sans mise en forme Markdown."]
+                    "--append-system-prompt", system]
         if let id = sessionID, let at = lastAt, Date().timeIntervalSince(at) < 30 * 60 { args += ["--resume", id] }
         else { history = []; conversationID = nil }
         let p = Process()
