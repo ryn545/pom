@@ -65,7 +65,7 @@ struct HandPixelFigure: View {
                 drawPlayer(.football, context, size)
             }
         }
-        .frame(width: skin.hit.width, height: skin.hit.height)
+        .frame(width: skin.baseHit.width, height: skin.baseHit.height)
         .accessibilityLabel(skin.nickname)
     }
 

@@ -9,7 +9,7 @@ struct ChibiFigure: View {
 
     var body: some View {
         let skin = mood.skin
-        let extra = skin.topExtra
+        let extra = skin.baseTopExtra
         ZStack {
             if skin == .classic {
                 EmptyView()
@@ -27,14 +27,14 @@ struct ChibiFigure: View {
                     Image(systemName: "apple.logo")
                         .font(.system(size: 8, weight: .regular))
                         .foregroundStyle(.white)
-                        .position(x: skin.hit.width / 2,
-                                  y: skin.hit.height + extra - 28)
+                        .position(x: skin.baseHit.width / 2,
+                                  y: skin.baseHit.height + extra - 28)
                         .allowsHitTesting(false)
                 }
             }
         }
-        .frame(width: skin.hit.width, height: skin.hit.height + extra)
-        .frame(width: skin.hit.width, height: skin.hit.height, alignment: .bottom)
+        .frame(width: skin.baseHit.width, height: skin.baseHit.height + extra)
+        .frame(width: skin.baseHit.width, height: skin.baseHit.height, alignment: .bottom)
         .accessibilityLabel(skin.nickname)
     }
 }

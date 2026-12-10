@@ -20,8 +20,13 @@ enum Skin: String, CaseIterable {
         }
     }
 
-    /// Zone du personnage (cliquable), centrée sur Layout.bodyCenter.
-    var hit: CGSize {
+    /// Zone du personnage à l'écran, agrandie selon la taille choisie, centrée sur Layout.bodyCenter.
+    var hit: CGSize { CGSize(width: baseHit.width * Layout.pomScale, height: baseHit.height * Layout.pomScale) }
+    /// Ce qui dépasse au-dessus, à l'écran.
+    var topExtra: CGFloat { baseTopExtra * Layout.pomScale }
+
+    /// Zone du personnage à sa taille normale (celle du dessin).
+    var baseHit: CGSize {
         switch self {
         case .cactus: return CGSize(width: 70, height: 92)
         case .astronaut: return CGSize(width: 76, height: 80)
@@ -39,8 +44,8 @@ enum Skin: String, CaseIterable {
         }
     }
 
-    /// Ce qui dépasse au-dessus de la zone (oreilles, chapeau…).
-    var topExtra: CGFloat {
+    /// Ce qui dépasse au-dessus de la zone (oreilles, chapeau…), à la taille normale.
+    var baseTopExtra: CGFloat {
         switch self {
         case .wizard: return 34
         case .cat: return 10
@@ -397,22 +402,22 @@ struct CharacterView: View {
                     Text("z")
                         .font(.system(size: 13, weight: .bold, design: .rounded))
                         .foregroundStyle(Color(white: 0.45))
-                        .offset(x: skin.hit.width / 2 - 4, y: -skin.hit.height / 2 - (zFloat ? 8 : 0))
+                        .offset(x: skin.baseHit.width / 2 - 4, y: -skin.baseHit.height / 2 - (zFloat ? 8 : 0))
                         .opacity(zFloat ? 0.9 : 0.4)
                         .transition(.opacity)
                 }
                 if mood.attention {
                     attentionDot
-                        .offset(x: skin.hit.width / 2 - 7, y: -skin.hit.height / 2 + 7)
+                        .offset(x: skin.baseHit.width / 2 - 7, y: -skin.baseHit.height / 2 + 7)
                         .transition(.scale.combined(with: .opacity))
                 }
                 if working && !mood.attention {
                     thinkingDots(t)
-                        .offset(x: skin.hit.width / 2 + 4, y: -skin.hit.height / 2 - skin.topExtra * 0.5 - 4)
+                        .offset(x: skin.baseHit.width / 2 + 4, y: -skin.baseHit.height / 2 - skin.baseTopExtra * 0.5 - 4)
                         .transition(.opacity)
                 }
             }
-            .frame(width: skin.hit.width, height: skin.hit.height)
+            .frame(width: skin.baseHit.width, height: skin.baseHit.height)
             .offset(y: working ? bob(t) : 0)
             .rotationEffect(.degrees(working ? sin(t * 2.2) * 2 : 0), anchor: .bottom)
         }
@@ -942,7 +947,7 @@ struct CharacterView: View {
             pixelChar(t, PixelArt.cactus, PixelArt.cactusFace) {
                 spriteView(PixelArt.cactusFlower)
                     .scaleEffect(working ? 1 + (abs(sin(t * 2)) * 2).rounded() * 0.2 : 1)
-                    .offset(y: -skin.hit.height / 2 - 2)
+                    .offset(y: -skin.baseHit.height / 2 - 2)
             }
         case .astronaut:
             pixelChar(t, PixelArt.astronaut, PixelArt.astronautFace, behind: {
@@ -952,7 +957,7 @@ struct CharacterView: View {
                         .frame(width: 6, height: 4)
                     Rectangle().fill(Color(white: 0.7)).frame(width: 2, height: 8)
                 }
-                .offset(x: 12, y: -skin.hit.height / 2 - 2)
+                .offset(x: 12, y: -skin.baseHit.height / 2 - 2)
             }) { EmptyView() }
         case .basket:
             pixelChar(t, PixelArt.basket, PixelArt.basketFace) {
@@ -985,7 +990,7 @@ struct CharacterView: View {
                                                     @ViewBuilder front: () -> Front) -> some View {
         let px: CGFloat = 2
         let w = CGFloat(s.width) * px, h = CGFloat(s.height) * px
-        let box = CGSize(width: max(skin.hit.width, w), height: skin.hit.height + skin.topExtra)
+        let box = CGSize(width: max(skin.baseHit.width, w), height: skin.baseHit.height + skin.baseTopExtra)
         return ZStack {
             behind()
             Canvas { c, _ in
@@ -994,10 +999,10 @@ struct CharacterView: View {
             }
             .frame(width: w, height: h)
             .shadow(color: .black.opacity(mood.hovered ? 0.22 : 0.14), radius: 3, y: 2)
-            .offset(y: (box.height - h) / 2 - skin.topExtra / 2)
+            .offset(y: (box.height - h) / 2 - skin.baseTopExtra / 2)
             front()
         }
-        .frame(width: box.width, height: skin.hit.height)
+        .frame(width: box.width, height: skin.baseHit.height)
     }
 
     private func pixelChar<Front: View>(_ t: Double, _ s: Sprite, _ face: PixelFace,
