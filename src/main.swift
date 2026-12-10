@@ -666,7 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         container.addSubview(touch)
         panel.contentView = container
 
-        mood.onSubmit = { [weak self] text in self?.voiceTurn = false; self?.submit(text) }
+        mood.onSubmit = { [weak self] text in self?.voiceTurn = self?.dictated ?? false; self?.submit(text) }
         mood.onCancel = { [weak self] in self?.closeInput() }
         mood.onOpenLink = { [weak self] in self?.openLastConversation() }
         mood.onDismissUpdate = { [weak self] in self?.dismissUpdate() }
@@ -1210,6 +1210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func closeInput() {
         guard mood.inputOpen else { return }
         dictation.stop()
+        dictated = false
         mood.inputOpen = false
         mood.target = nil
         panel.allowKey = false
@@ -1402,6 +1403,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// La question vient d'être dite à voix haute : Pom répondra de même.
     var voiceTurn = false
     var silenceTimer: Timer?
+    /// La demande en cours a été dictée (même si on appuie ensuite sur Envoyer).
+    var dictated = false
     let pomChat = PomChat()
     var pomThinking = false
     /// Dernière demande envoyée à Code par Pom : seule celle-ci s'affiche dans la carte.
@@ -1547,8 +1550,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.pomThinking = false
             let spoken = self.voiceTurn
             self.voiceTurn = false
-            if ok, spoken, self.speakAloud {
-                self.voice.speak(answer) { [weak self] in self?.listenAgain() }
+            if ok, self.speakAloud {
+                self.voice.speak(answer) { [weak self] in if spoken { self?.listenAgain() } }
             }
             self.chatCard?.detail = ok ? self.oneLine(answer) : answer
             if ok, let id = self.pomChat.conversationID {
@@ -1654,6 +1657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let before = mood.draft.trimmingCharacters(in: .whitespaces)
         dictation.onText = { [weak self] heard in
             self?.mood.draft = before.isEmpty ? heard : before + " " + heard
+            self?.dictated = true
             self?.armSilence(after: 1.6)
         }
         dictation.onState = { [weak self] on in
@@ -1776,7 +1780,9 @@ final class Voice {
         stop()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        p.arguments = ["--", text]
+        // Sans emojis : `say` les lirait en toutes lettres.
+        let plain = String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isEmojiPresentation && $0.value != 0xFE0F }))
+        p.arguments = ["--", plain]
         p.terminationHandler = { [weak self] ended in
             DispatchQueue.main.async {
                 guard let self, self.proc === ended else { return }    // arrêté exprès : pas de suite
