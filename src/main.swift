@@ -182,7 +182,7 @@ enum Layout {
         let v = UserDefaults.standard.double(forKey: "pomScale")
         return v > 0 ? CGFloat(v) : 1
     }()
-    static let pomScales: [(String, CGFloat)] = [("Petit", 0.75), ("Normal", 1), ("Grand", 1.35), ("Très grand", 1.7), ("Géant", 2.2)]
+    static let minScale = 0.6, maxScale = 2.4
     static let inputSize = CGSize(width: 300, height: 34)
     static let cardSize = CGSize(width: 300, height: 64)
     static let tallCardSize = CGSize(width: 320, height: 156)
@@ -1152,13 +1152,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(colors)
         let sizeItem = NSMenuItem(title: "Taille de \(mood.skin.nickname)", action: nil, keyEquivalent: "")
         let sizeMenu = NSMenu()
-        for (name, scale) in Layout.pomScales {
-            let item = NSMenuItem(title: name, action: #selector(pickScale(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = Double(scale)
-            item.state = abs(scale - mood.pomScale) < 0.01 ? .on : .off
-            sizeMenu.addItem(item)
-        }
+        let sliderItem = NSMenuItem()
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 30))
+        let small = NSImageView(frame: NSRect(x: 14, y: 8, width: 12, height: 14))
+        small.image = NSImage(systemSymbolName: "figure.stand", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .regular))
+        small.contentTintColor = .secondaryLabelColor
+        let big = NSImageView(frame: NSRect(x: 192, y: 6, width: 16, height: 18))
+        big.image = NSImage(systemSymbolName: "figure.stand", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+        big.contentTintColor = .secondaryLabelColor
+        let slider = NSSlider(value: Double(mood.pomScale), minValue: Layout.minScale, maxValue: Layout.maxScale,
+                              target: self, action: #selector(scaleSlid(_:)))
+        slider.frame = NSRect(x: 30, y: 4, width: 158, height: 22)
+        slider.isContinuous = true
+        box.addSubview(small); box.addSubview(slider); box.addSubview(big)
+        sliderItem.view = box
+        sizeMenu.addItem(sliderItem)
+        let reset = NSMenuItem(title: "Taille normale", action: #selector(resetScale), keyEquivalent: "")
+        reset.target = self
+        sizeMenu.addItem(reset)
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
         addMemoryItems(to: menu)
@@ -1231,12 +1244,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         galleryWindow?.makeKeyAndOrderFront(nil)
     }
 
-    @objc func pickScale(_ item: NSMenuItem) {
-        guard let v = item.representedObject as? Double else { return }
-        UserDefaults.standard.set(v, forKey: "pomScale")
-        mood.pomScale = CGFloat(v)
+    @objc func scaleSlid(_ slider: NSSlider) { setScale(CGFloat(slider.doubleValue)) }
+    @objc func resetScale() { setScale(1); hopOnce() }
+
+    func setScale(_ v: CGFloat) {
+        let v = (v * 100).rounded() / 100
+        UserDefaults.standard.set(Double(v), forKey: "pomScale")
+        mood.pomScale = v
         touch.frame = bodyRect
-        hopOnce()
     }
 
     @objc func pickPomColor(_ item: NSMenuItem) {
