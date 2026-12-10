@@ -1036,6 +1036,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func showSkinMenu(_ event: NSEvent) {
         closeInput()
         let menu = NSMenu()
+        let talk = NSMenuItem(title: "Répondre à voix haute", action: #selector(toggleSpeak(_:)), keyEquivalent: "")
+        talk.target = self
+        talk.state = speakAloud ? .on : .off
+        menu.addItem(talk)
+        menu.addItem(.separator())
         let gal = NSMenuItem(title: "Voir tous les personnages…", action: #selector(showGallery), keyEquivalent: "")
         gal.target = self
         menu.addItem(gal)
