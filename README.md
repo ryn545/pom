@@ -7,7 +7,6 @@ Ce qu'il sait faire :
 - **Suivre Claude Code** : il tape sur son ordinateur quand Claude travaille, lève la main quand Claude attend ta réponse ou une autorisation, et te prévient quand c'est fini.
 - **Montrer la dernière réponse** dans une carte, sans ouvrir Claude ; un clic sur sa bulle te ramène à la conversation.
 - **Discuter avec toi** (Ctrl + I) ou **envoyer une demande à Claude Code** (Ctrl + U), en tapant ou à la voix avec la dictée.
-- **Te répondre à voix haute** : il lit ses réponses avec la voix du Mac (celle choisie dans Réglages Système › Accessibilité › Contenu énoncé, Siri compris) ; si tu lui as parlé, il t'écoute ensuite à nouveau. Un silence envoie ta phrase, toucher Pom le fait taire, et tu peux couper ça avec « Répondre à voix haute » (clic droit sur Pom).
 - **Regarder ton écran** pour répondre à une question sur ce que tu vois (Ctrl + Option + I).
 - **Retoucher le texte sélectionné**, partout sur le Mac : une petite bulle apparaît au-dessus de la sélection pour le corriger, le reformuler ou l'expliquer.
 - **Garder l'historique** de vos conversations, ouvert par le bouton horloge de sa bulle.
