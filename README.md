@@ -1,6 +1,19 @@
 # Pom — un petit compagnon pour Claude sur Mac et Windows
 
-Pom vit en bas à droite de ton écran. Il suit le travail de Claude Code (il tape sur son Mac quand Claude travaille, lève la main quand Claude attend ta réponse), te montre la dernière réponse dans une carte, et tu peux lui parler directement.
+Pom est un petit personnage qui vit sur ton écran, par défaut en bas à droite, mais tu peux le glisser où tu veux.
+
+Ce qu'il sait faire :
+
+- **Suivre Claude Code** : il tape sur son ordinateur quand Claude travaille, lève la main quand Claude attend ta réponse ou une autorisation, et te prévient quand c'est fini.
+- **Montrer la dernière réponse** dans une carte, sans ouvrir Claude ; un clic sur sa bulle te ramène à la conversation.
+- **Discuter avec toi** (Ctrl + I) ou **envoyer une demande à Claude Code** (Ctrl + U), en tapant ou à la voix avec la dictée.
+- **Regarder ton écran** pour répondre à une question sur ce que tu vois (Ctrl + Option + I).
+- **Retoucher le texte sélectionné**, partout sur le Mac : une petite bulle apparaît au-dessus de la sélection pour le corriger, le reformuler ou l'expliquer.
+- **Garder l'historique** de vos conversations, ouvert par le bouton horloge de sa bulle.
+- **Changer de tête** : plusieurs personnages, styles et couleurs (clic droit sur Pom).
+- **Vivre sa vie** : ses yeux suivent la souris, il réagit quand on le touche, et s'endort quand rien ne se passe.
+- **Se mettre à jour** tout seul (voir plus bas).
+- **Se lancer au démarrage** de l'ordinateur, si tu veux, et se cacher d'un raccourci (Ctrl + M).
 
 ## Installer
 
