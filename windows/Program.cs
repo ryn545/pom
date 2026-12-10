@@ -124,7 +124,34 @@ class PomWindow : Window
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         timer.Tick += (_, _) => Tick();
         timer.Start();
+
+        // Mise à jour : un premier coup d'œil 20 s après le lancement, puis une fois par jour.
+        var daily = new DispatcherTimer { Interval = TimeSpan.FromHours(24) };
+        daily.Tick += (_, _) => CheckForUpdate();
+        daily.Start();
+        var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        first.Tick += (_, _) => { first.Stop(); CheckForUpdate(); };
+        first.Start();
     }
+
+    /// Si GitHub a une version plus récente que celle notée à l'installation, Pom le dit (clic = installer).
+    async void CheckForUpdate()
+    {
+        try
+        {
+            var file = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "compagnon-version");
+            if (!File.Exists(file)) return;
+            var installed = File.ReadAllText(file).Trim();
+            using var http = new System.Net.Http.HttpClient();
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("Pom");
+            http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github.sha");
+            var latest = (await http.GetStringAsync("https://api.github.com/repos/ryn545/pom/commits/main")).Trim();
+            if (installed.Length == 40 && latest.Length == 40 && latest != installed) Say("Une mise à jour de Pom est prête", 15, UpdateLink);
+        }
+        catch { }
+    }
+
+    const string UpdateLink = "pom:update";
 
     // MARK: Construction
 
@@ -307,6 +334,12 @@ class PomWindow : Window
 
     static void OpenUrl(string url)
     {
+        if (url == UpdateLink)
+        {
+            // Relance l'installateur officiel dans Git Bash : il reconstruit Pom, le quitte et rouvre la nouvelle version.
+            try { Process.Start(new ProcessStartInfo("bash", "-c \"curl -fsSL https://raw.githubusercontent.com/ryn545/pom/main/install.sh | bash\"") { UseShellExecute = false }); } catch { }
+            return;
+        }
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
     }
 

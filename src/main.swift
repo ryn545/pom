@@ -7,7 +7,7 @@ import AVFoundation
 
 // MARK: - État
 
-enum Target { case code, chat }
+enum Target { case code, chat, update }
 
 /// La carte sous Pom : la dernière demande et où en est la réponse.
 struct Card: Equatable {
@@ -213,7 +213,7 @@ struct Buddy: View {
             if let text = mood.bubble {
                 HStack(spacing: 6) {
                     if let link = mood.bubbleLink {
-                        Image(systemName: link == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
+                        Image(systemName: link == .chat ? "bubble.left.fill" : link == .update ? "arrow.down.circle.fill" : "chevron.left.forwardslash.chevron.right")
                             .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                     }
                     Text(text)
@@ -231,7 +231,7 @@ struct Buddy: View {
                     .fixedSize()
                     .contentShape(Capsule())
                     .onTapGesture { if mood.bubbleLink != nil { mood.onOpenLink?() } }
-                    .help(mood.bubbleLink == .chat ? "Ouvrir le chat" : mood.bubbleLink == .code ? "Ouvrir Claude Code" : "")
+                    .help(mood.bubbleLink == .chat ? "Ouvrir le chat" : mood.bubbleLink == .code ? "Ouvrir Claude Code" : mood.bubbleLink == .update ? "Installer la mise à jour" : "")
                     .transition(.scale(scale: 0.6, anchor: mood.speechBelow ? .top : .bottom).combined(with: .opacity))
                     .position(x: Layout.bodyCenter.x + mood.speechShift,
                               y: mood.speechBelow ? Layout.belowY(mood.skin) : Layout.aboveY(mood.skin))
@@ -702,6 +702,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         setupMenu()
         startLoop()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.checkForUpdate() }
+        Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkForUpdate() }
+        }
         if CommandLine.arguments.contains("--demo-bubble") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 self?.say("C'est parti dans le chat", link: .chat, for: 30)
@@ -1294,6 +1298,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
+    // MARK: Mise à jour
+
+    /// Si GitHub a une version plus récente que celle notée à l'installation, Pom le dit (clic = installer).
+    func checkForUpdate() {
+        let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon-version")
+        guard let installed = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+              installed.count == 40,
+              let url = URL(string: "https://api.github.com/repos/ryn545/pom/commits/main") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            guard (resp as? HTTPURLResponse)?.statusCode == 200, let data,
+                  let latest = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  latest.count == 40, latest != installed else { return }
+            DispatchQueue.main.async { [weak self] in self?.say("Une mise à jour de Pom est prête", link: .update, for: 15) }
+        }.resume()
+    }
+
+    /// Relance l'installateur officiel : il reconstruit Pom, le quitte et rouvre la nouvelle version.
+    func installUpdate() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-c", "curl -fsSL https://raw.githubusercontent.com/ryn545/pom/main/install.sh | bash"]
+        do { try p.run(); say("Mise à jour en cours…", for: 90) } catch { say("La mise à jour n'a pas pu démarrer") }
+    }
+
     // MARK: Retour à la conversation et dictée
 
     /// Dernier endroit où on a parlé à Claude : le chat ou Code.
@@ -1304,6 +1334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Clic sur la bulle : rouvre Claude là où on en était.
     func openLastConversation() {
+        if mood.bubbleLink == .update { installUpdate(); return }
         if mood.bubbleLink == nil, mood.card?.local == true, mood.card?.target == .code {
             openCodeSession(cardCodeSession); return
         }

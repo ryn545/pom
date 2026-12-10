@@ -9,6 +9,10 @@ HOOK="$HOME/.claude/hooks/compagnon.sh"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
+# Version publiée (empreinte du dernier commit) : Pom la compare chaque jour à GitHub pour proposer les mises à jour.
+latest="$(curl -fsSL -H "Accept: application/vnd.github.sha" "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null || true)"
+remember_version() { [ ${#latest} -eq 40 ] && mkdir -p "$HOME/.claude" && printf '%s\n' "$latest" > "$HOME/.claude/compagnon-version" || true; }
+
 # Sources : le dossier local si on lance le script depuis le dépôt, sinon GitHub.
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 if [ -n "$here" ] && [ -f "$here/src/main.swift" ]; then
@@ -23,7 +27,7 @@ fi
 # Sur Windows (Git Bash), on passe la main à l'installateur PowerShell.
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$SRC/windows/install.ps1")"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$SRC/windows/install.ps1")" && remember_version
     exit $? ;;
   Darwin) ;;
   *) echo "Pom fonctionne sur macOS et Windows."; exit 1 ;;
@@ -88,6 +92,7 @@ with open(path, "w") as f:
     f.write("\n")
 PY
 
+remember_version
 open "$APP"
 say "Pom est installé 🎉"
 cat <<'TXT'
