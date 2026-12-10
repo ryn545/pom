@@ -71,6 +71,7 @@ final class Mood: ObservableObject {
     /// Si la bulle est cliquable : où elle renvoie (Chat ou Code).
     @Published var bubbleLink: Target?
     var onOpenLink: (() -> Void)?
+    var onDismissUpdate: (() -> Void)?
     /// Dictée en cours (bouton micro).
     @Published var listening = false
     /// L'œil : joindre une capture de l'écran à la prochaine question.
@@ -219,7 +220,13 @@ struct Buddy: View {
                     Text(text)
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary)
-                    if mood.bubbleLink != nil {
+                    if mood.bubbleLink == .update {
+                        Button { mood.onDismissUpdate?() } label: {
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18).contentShape(Circle())
+                        }
+                        .buttonStyle(.plain).help("Non merci")
+                    } else if mood.bubbleLink != nil {
                         Image(systemName: "arrow.up.forward")
                             .font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
                     }
@@ -662,6 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.onSubmit = { [weak self] text in self?.submit(text) }
         mood.onCancel = { [weak self] in self?.closeInput() }
         mood.onOpenLink = { [weak self] in self?.openLastConversation() }
+        mood.onDismissUpdate = { [weak self] in self?.dismissUpdate() }
         mood.onMic = { [weak self] in self?.toggleDictation() }
         mood.onCloseCard = { [weak self] in self?.closeCard() }
         mood.onOpenInClaude = { [weak self] in self?.openInClaude() }
@@ -837,6 +845,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func tick() {
+        // La bulle de mise à jour reste jusqu'à un clic ou la croix ; elle revient après les autres messages.
+        if pendingUpdate != nil, mood.bubble == nil {
+            mood.bubble = "Une mise à jour de Pom est prête"
+            mood.bubbleLink = .update
+            placeBubbles()
+        }
         guard panel.isVisible else { return }
         checkWorking()
 
@@ -1312,12 +1326,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard (resp as? HTTPURLResponse)?.statusCode == 200, let data,
                   let latest = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   latest.count == 40, latest != installed else { return }
-            DispatchQueue.main.async { [weak self] in self?.say("Une mise à jour de Pom est prête", link: .update, for: 15) }
+            guard latest != UserDefaults.standard.string(forKey: "dismissedUpdate") else { return }   // déjà refusée
+            DispatchQueue.main.async { [weak self] in self?.pendingUpdate = latest }
         }.resume()
+    }
+
+    /// Version proposée tant que la personne n'a ni installé ni refusé.
+    var pendingUpdate: String?
+
+    /// La croix : on ne repropose plus cette version, seulement une plus récente.
+    func dismissUpdate() {
+        if let sha = pendingUpdate { UserDefaults.standard.set(sha, forKey: "dismissedUpdate") }
+        pendingUpdate = nil
+        mood.bubble = nil
     }
 
     /// Relance l'installateur officiel : il reconstruit Pom, le quitte et rouvre la nouvelle version.
     func installUpdate() {
+        pendingUpdate = nil
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = ["-c", "curl -fsSL https://raw.githubusercontent.com/ryn545/pom/main/install.sh | bash"]

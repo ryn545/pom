@@ -88,6 +88,9 @@ class PomWindow : Window
     readonly TextBlock zzz = new() { Text = "z", FontSize = 17, FontWeight = FontWeights.Bold, Foreground = Ink };
     readonly Border bubble = new();
     readonly TextBlock bubbleText = new();
+    readonly TextBlock bubbleClose = new() { Text = "✕", Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Non merci" };
+    string? pendingUpdate;   // version proposée tant que la personne n'a ni installé ni refusé
+    static readonly string RefusedFile = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "compagnon-update-refusee");
     readonly Border inputBox = new();
     readonly TextBox input = new();
     readonly TextBlock inputHint = new();
@@ -146,7 +149,8 @@ class PomWindow : Window
             http.DefaultRequestHeaders.UserAgent.ParseAdd("Pom");
             http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github.sha");
             var latest = (await http.GetStringAsync("https://api.github.com/repos/ryn545/pom/commits/main")).Trim();
-            if (installed.Length == 40 && latest.Length == 40 && latest != installed) Say("Une mise à jour de Pom est prête", 15, UpdateLink);
+            var refused = File.Exists(RefusedFile) ? File.ReadAllText(RefusedFile).Trim() : "";
+            if (installed.Length == 40 && latest.Length == 40 && latest != installed && latest != refused) pendingUpdate = latest;
         }
         catch { }
     }
@@ -208,7 +212,22 @@ class PomWindow : Window
         bubbleText.TextWrapping = TextWrapping.Wrap;
         bubbleText.TextTrimming = TextTrimming.CharacterEllipsis;
         bubbleText.MaxHeight = 200;
-        bubble.Child = bubbleText;
+        bubbleClose.Foreground = new SolidColorBrush(Color.FromArgb(170, 255, 255, 255));
+        bubbleClose.FontSize = 11;
+        bubbleClose.Visibility = Visibility.Collapsed;
+        bubbleClose.MouseLeftButtonUp += (_, e) =>
+        {
+            // La croix : on ne repropose plus cette version, seulement une plus récente.
+            e.Handled = true;
+            try { if (pendingUpdate != null) File.WriteAllText(RefusedFile, pendingUpdate); } catch { }
+            pendingUpdate = null;
+            HideBubble();
+        };
+        var row = new DockPanel();
+        DockPanel.SetDock(bubbleClose, Dock.Right);
+        row.Children.Add(bubbleClose);
+        row.Children.Add(bubbleText);
+        bubble.Child = row;
         bubble.MaxWidth = 280;
         bubble.Padding = new Thickness(13, 9, 13, 10);
         bubble.CornerRadius = new CornerRadius(16);
@@ -220,6 +239,7 @@ class PomWindow : Window
         bubble.Cursor = Cursors.Hand;
         bubble.MouseLeftButtonUp += (_, _) =>
         {
+            if (bubbleLink == UpdateLink) pendingUpdate = null;
             if (bubbleLink != null) OpenUrl(bubbleLink);
             HideBubble();
         };
@@ -351,7 +371,7 @@ class PomWindow : Window
         try { DragMove(); } catch (InvalidOperationException) { }
         if (Math.Abs(Left - before.X) + Math.Abs(Top - before.Y) > 3) return;   // c'était un déplacement
         if (face == Face.Sleeping) { WakeUp(); return; }
-        if (bubbleLink != null && bubble.Visibility == Visibility.Visible) { OpenUrl(bubbleLink); HideBubble(); return; }
+        if (bubbleLink != null && bubble.Visibility == Visibility.Visible) { if (bubbleLink == UpdateLink) pendingUpdate = null; OpenUrl(bubbleLink); HideBubble(); return; }
         if (inputOpen) CloseInput(); else OpenInput(toCode: false);
     }
 
@@ -469,6 +489,7 @@ class PomWindow : Window
     {
         bubbleText.Text = text;
         bubbleLink = link;
+        bubbleClose.Visibility = link == UpdateLink ? Visibility.Visible : Visibility.Collapsed;
         bubble.Visibility = Visibility.Visible;
         bubbleUntil = DateTime.Now.AddSeconds(seconds);
         bubble.Measure(new Size(bubble.MaxWidth, double.PositiveInfinity));
@@ -590,6 +611,9 @@ class PomWindow : Window
         if ((now - lastCheck).TotalSeconds > 0.5) { lastCheck = now; CheckStatus(); }
         if (faceBackAt is { } at && now >= at) { faceBackAt = null; face = Face.Normal; }
         if (bubble.Visibility == Visibility.Visible && now > bubbleUntil && !thinking) HideBubble();
+        // La bulle de mise à jour reste jusqu'à un clic ou la croix ; elle revient après les autres messages.
+        if (pendingUpdate != null && bubble.Visibility != Visibility.Visible && !thinking && !inputOpen)
+            Say("Une mise à jour de Pom est prête", 1e6, UpdateLink);
 
         var shouldWork = (hookWorking || thinking) && !inputOpen && !attention;
         if (shouldWork && face != Face.Working) { face = Face.Working; faceBackAt = null; }
