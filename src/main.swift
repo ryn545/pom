@@ -362,6 +362,16 @@ struct Buddy: View {
                     }
                     .buttonStyle(HoverGlow())
                     .help("Ouvrir cette conversation dans la fenêtre Claude")
+                    Button { mood.onOpenLink?() } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.accentColor))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(HoverGlow())
+                    .help("Répondre à Pom")
                 }
             }
         }
@@ -371,8 +381,9 @@ struct Buddy: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .onTapGesture { mood.onOpenLink?() }
-        .help(card.local ? "Répondre à Pom" : card.target == .chat ? "Ouvrir le chat" : "Ouvrir la conversation dans Code")
+        // Pour répondre à Pom, seulement la flèche : un clic ailleurs dans la carte ne fait rien.
+        .onTapGesture { if !card.local { mood.onOpenLink?() } }
+        .help(card.local ? "" : card.target == .chat ? "Ouvrir le chat" : "Ouvrir la conversation dans Code")
     }
 
     private var historyView: some View {
