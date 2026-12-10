@@ -1931,6 +1931,7 @@ final class WakeWord {
         running = false
         restartWork?.cancel(); silenceWork?.cancel()
         teardown()
+        heardWake = false; question = ""
     }
 
     private func teardown() {
@@ -1938,12 +1939,16 @@ final class WakeWord {
         engine.inputNode.removeTap(onBus: 0)
         request?.endAudio(); request = nil
         task?.cancel(); task = nil
-        heardWake = false
     }
 
-    private func begin() {
+    /// `afterWake` : nouvelle écoute lancée juste après « Hey Pom » ; tout ce qu'elle entend est la question.
+    private func begin(afterWake: Bool = false) {
         guard running, let recognizer, recognizer.isAvailable else { scheduleRestart(after: 5); return }
         teardown()
+        if !afterWake { heardWake = false; question = "" }
+        earlier = afterWake ? question : ""
+        freshTask = afterWake
+        wakeWords = 0
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
@@ -1954,17 +1959,22 @@ final class WakeWord {
         }
         engine.prepare()
         do { try engine.start() } catch { scheduleRestart(after: 5); return }
+        let current = req
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             DispatchQueue.main.async {
-                guard let self, self.running else { return }
+                guard let self, self.running, self.request === current else { return }
                 if let result { self.heard(result.bestTranscription.formattedString) }
-                if error != nil || result?.isFinal == true {
-                    if self.heardWake { self.finish() } else { self.scheduleRestart(after: 0.3) }
+                guard error != nil || result?.isFinal == true else { return }
+                if self.heardWake {
+                    // La reconnaissance s'arrête à la première pause : on réécoute pour la suite de la question.
+                    self.begin(afterWake: true)
+                } else {
+                    self.scheduleRestart(after: 0.3)
                 }
             }
         }
         // Une reconnaissance dure au plus une minute : on repart à neuf avant.
-        scheduleRestart(after: 50)
+        if !afterWake { scheduleRestart(after: 50) }
     }
 
     private func scheduleRestart(after delay: Double) {
@@ -1978,31 +1988,47 @@ final class WakeWord {
     }
 
     private var question = ""
+    /// Ce qui a été dit avant cette écoute (questions coupées par une pause).
+    private var earlier = ""
+    private var freshTask = false
+    /// Nombre de mots jusqu'à « Hey Pom » compris, dans l'écoute où il a été entendu.
+    private var wakeWords = 0
 
     private func heard(_ text: String) {
         let ns = text as NSString
-        let matches = Self.wake.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        guard let last = matches.last else { return }
-        let after = ns.substring(from: last.range.location + last.range.length).trimmingCharacters(in: .whitespaces)
-        if !heardWake {
-            heardWake = true
-            restartWork?.cancel()
-            onWake?()
+        var after: String
+        if freshTask {
+            after = text
+        } else if let last = Self.wake.matches(in: text, range: NSRange(location: 0, length: ns.length)).last {
+            after = ns.substring(from: last.range.location + last.range.length)
+            if !heardWake {
+                heardWake = true
+                restartWork?.cancel()
+                onWake?()
+            }
+            wakeWords = ns.substring(to: last.range.location + last.range.length).split(separator: " ").count
+        } else if heardWake {
+            // Le texte a été réécrit sans « Hey Pom » : on retire les mots du début.
+            after = text.split(separator: " ").dropFirst(wakeWords).joined(separator: " ")
+        } else {
+            return
         }
-        question = after
-        onPartial?(after)
-        // Fin de la question : 1,6 s sans nouveau mot (4 s si rien n'a encore été dit).
+        after = after.trimmingCharacters(in: .whitespaces)
+        question = freshTask && !earlier.isEmpty ? (after.isEmpty ? earlier : earlier + " " + after) : after
+        onPartial?(question)
+        // Fin de la question : 1,8 s sans nouveau mot (7 s si rien n'a encore été dit).
         silenceWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.finish() }
         silenceWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + (after.isEmpty ? 4 : 1.6), execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (question.isEmpty ? 7 : 1.8), execute: w)
     }
 
     private func finish() {
         guard heardWake else { return }
         silenceWork?.cancel()
         let q = question
-        question = ""
+        heardWake = false
+        question = ""; earlier = ""
         teardown()
         onQuestion?(q)
         if running { scheduleRestart(after: 0.5) }
