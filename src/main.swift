@@ -78,9 +78,19 @@ final class Mood: ObservableObject {
     @Published var lookScreen = false
     var onMic: (() -> Void)?
     var onQuickMic: (() -> Void)?
-    @Published var card: Card? { didSet { if card == nil { cardExpanded = false } } }
-    /// Carte de réponse agrandie en hauteur (bouton en bas à gauche).
-    @Published var cardExpanded = false { didSet { Layout.expanded = cardExpanded } }
+    @Published var card: Card?
+    /// Taille de la carte de réponse, réglée avec la poignée en bas à gauche et gardée d'une fois sur l'autre.
+    @Published var cardSize: CGSize = {
+        let d = UserDefaults.standard
+        let w = d.double(forKey: "cardWidth"), h = d.double(forKey: "cardHeight")
+        return w > 0 && h > 0 ? Layout.clampCard(CGSize(width: w, height: h)) : Layout.tallCardSize
+    }() { didSet { Layout.replySize = cardSize } }
+    /// Vrai pendant qu'on tire la poignée : la fenêtre garde la souris même si elle sort de la carte.
+    var resizingCard = false
+    func saveCardSize() {
+        UserDefaults.standard.set(Double(cardSize.width), forKey: "cardWidth")
+        UserDefaults.standard.set(Double(cardSize.height), forKey: "cardHeight")
+    }
     var onCloseCard: (() -> Void)?
     var onNewMessage: (() -> Void)?
     var onOpenInClaude: (() -> Void)?
@@ -167,19 +177,25 @@ struct HistoryRow: View {
 /// Mise en page fixe (coordonnées SwiftUI, origine en haut à gauche).
 enum Layout {
     // Fenêtre haute pour laisser la place à la carte agrandie, au-dessus comme en dessous.
-    static let size = CGSize(width: 560, height: 820)
-    static let bodyCenter = CGPoint(x: 280, y: 410)
+    static let size = CGSize(width: 760, height: 1100)
+    static let bodyCenter = CGPoint(x: 380, y: 550)
     /// Centre d'une bulle au-dessus / en dessous, selon la taille du personnage.
     static func aboveY(_ s: Skin) -> CGFloat { bodyCenter.y - s.hit.height / 2 - s.topExtra - 33 }
     static func belowY(_ s: Skin) -> CGFloat { bodyCenter.y + s.hit.height / 2 + 43 }
     static let inputSize = CGSize(width: 300, height: 34)
     static let cardSize = CGSize(width: 300, height: 64)
     static let tallCardSize = CGSize(width: 320, height: 156)
-    static let expandedCardSize = CGSize(width: 320, height: 300)
-    /// Reflet de `Mood.cardExpanded`, lu par les calculs de place.
-    static var expanded = false
+    /// Bornes de la carte de réponse quand on la redimensionne à la main.
+    static let minCardSize = CGSize(width: 240, height: 100)
+    static let maxCardSize = CGSize(width: 640, height: 440)
+    static func clampCard(_ s: CGSize) -> CGSize {
+        CGSize(width: min(max(s.width, minCardSize.width), maxCardSize.width).rounded(),
+               height: min(max(s.height, minCardSize.height), maxCardSize.height).rounded())
+    }
+    /// Reflet de `Mood.cardSize`, lu par les calculs de place.
+    static var replySize = tallCardSize
     static func cardSize(_ c: Card?) -> CGSize {
-        c?.local == true && c?.done == true ? (expanded ? expandedCardSize : tallCardSize) : cardSize
+        c?.local == true && c?.done == true ? replySize : cardSize
     }
     /// Décalage de la carte, plus haute que la bulle de saisie.
     static func cardLift(_ c: Card?) -> CGFloat { (cardSize(c).height - inputSize.height) / 2 }
@@ -207,6 +223,7 @@ struct Buddy: View {
     @ObservedObject var mood: Mood
     @State private var breathe = false
     @State private var zFloat = false
+    @State private var resizeStart: CGSize?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -265,7 +282,6 @@ struct Buddy: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.bubble)
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.inputOpen)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood.card)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood.cardExpanded)
         .animation(.spring(response: 0.32, dampingFraction: 0.8), value: mood.target)
         .onChange(of: mood.target) { _, t in
             if t != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true } }
@@ -323,6 +339,7 @@ struct Buddy: View {
                     Text(card.detail)
                         .font(.system(size: 12.5, weight: .medium, design: .rounded))
                         .foregroundStyle(Color.primary)
+                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
@@ -338,16 +355,11 @@ struct Buddy: View {
             }
             if card.local && card.done {
                 HStack {
-                    Button { mood.cardExpanded.toggle() } label: {
-                        Image(systemName: mood.cardExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Color.primary.opacity(0.07)))
-                            .contentShape(Circle())
+                    resizeHandle
+                    smallIcon("doc.on.doc", help: "Copier la réponse") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(card.detail, forType: .string)
                     }
-                    .buttonStyle(HoverGlow())
-                    .help(mood.cardExpanded ? "Réduire la fenêtre" : "Agrandir la fenêtre")
                     Spacer()
                     Button { mood.onOpenInClaude?() } label: {
                         HStack(spacing: 4) {
@@ -414,6 +426,37 @@ struct Buddy: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+    }
+
+    /// Poignée à tirer pour agrandir ou rétrécir la carte ; double-clic : taille de départ.
+    private var resizeHandle: some View {
+        Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 22, height: 22)
+            .background(Circle().fill(Color.primary.opacity(0.07)))
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { g in
+                        if resizeStart == nil { resizeStart = mood.cardSize; mood.resizingCard = true }
+                        guard let s = resizeStart else { return }
+                        // La carte reste centrée : tirer vers la gauche l'élargit des deux côtés.
+                        let dy = mood.inputAbove ? -g.translation.height : g.translation.height
+                        mood.cardSize = Layout.clampCard(CGSize(width: s.width - 2 * g.translation.width,
+                                                                height: s.height + dy))
+                    }
+                    .onEnded { _ in
+                        resizeStart = nil
+                        mood.resizingCard = false
+                        mood.saveCardSize()
+                    }
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { mood.cardSize = Layout.tallCardSize }
+                mood.saveCardSize()
+            }
+            .help("Tirer pour agrandir ou rétrécir la fenêtre (double-clic : taille normale)")
     }
 
     private func smallIcon(_ icon: String, help: String, _ action: @escaping () -> Void) -> some View {
@@ -553,7 +596,9 @@ final class FirstMouseHost<V: View>: NSHostingView<V> {
 
 final class BuddyPanel: NSPanel {
     var allowKey = false
-    override var canBecomeKey: Bool { allowKey }
+    /// Vrai quand une réponse de Pom est affichée : un clic dedans rend la fenêtre active pour sélectionner le texte.
+    var keyForCard: (() -> Bool)?
+    override var canBecomeKey: Bool { allowKey || keyForCard?() == true }
     override var canBecomeMain: Bool { false }
 }
 
@@ -655,6 +700,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         panel.delegate = self
+        panel.keyForCard = { [weak self] in
+            guard let self, let c = self.mood.card else { return false }
+            return c.local && c.done && !self.mood.historyOpen
+        }
 
         let container = NSView(frame: NSRect(origin: .zero, size: size))
         let host = FirstMouseHost(rootView: Buddy(mood: mood))
@@ -701,8 +750,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         if panel.setFrameUsingName("CompagnonV4") {
             let old = panel.frame
-            if old.height != size.height {      // ancienne fenêtre : garder Pom au même endroit
-                panel.setFrameOrigin(NSPoint(x: old.minX, y: old.minY - ((size.height - Layout.bodyCenter.y) - old.height / 2)))
+            if old.size != size {      // ancienne fenêtre : garder Pom au même endroit
+                panel.setFrameOrigin(NSPoint(x: old.minX + old.width / 2 - Layout.bodyCenter.x,
+                                             y: old.minY - ((size.height - Layout.bodyCenter.y) - old.height / 2)))
             }
         } else if let screen = NSScreen.main {
             let v = screen.visibleFrame
@@ -912,7 +962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let overSpeech = mood.bubble != nil && mood.bubbleLink != nil
             && speechRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
         let overCard = mood.card != nil && !mood.inputOpen
-            && cardRect().insetBy(dx: -4, dy: -4).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+            && (mood.resizingCard || cardRect().insetBy(dx: -4, dy: -4).offsetBy(dx: f.minX, dy: f.minY).contains(m))
         if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard) }
 
         if m != lastMouse {
@@ -1702,6 +1752,15 @@ MainActor.assumeIsolated {
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
+    // Menu invisible (app sans Dock) : il fait marcher Cmd+C, Cmd+V, Cmd+X, Cmd+A dans les bulles.
+    let main = NSMenu(), editItem = NSMenuItem(), edit = NSMenu(title: "Édition")
+    edit.addItem(withTitle: "Couper", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    edit.addItem(withTitle: "Copier", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    edit.addItem(withTitle: "Coller", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    edit.addItem(withTitle: "Tout sélectionner", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editItem.submenu = edit
+    main.addItem(editItem)
+    app.mainMenu = main
     app.run()
 }
 
