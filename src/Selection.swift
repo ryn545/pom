@@ -206,7 +206,7 @@ final class SelectionPanel: NSPanel {
         return NSPoint(x: pos.x + size.width / 2, y: primary.frame.height - pos.y - min(size.height, 400) / 2)
     }
 
-    /// Coin haut droit de la fin de la sélection, en coordonnées de l'écran (origine en bas à gauche).
+    /// Milieu du haut de la sélection, en coordonnées de l'écran (origine en bas à gauche).
     func selectionPoint(_ el: AXUIElement) -> NSPoint? {
         var r: CFTypeRef?, b: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &r) == .success, let r,
@@ -215,7 +215,7 @@ final class SelectionPanel: NSPanel {
         var rect = CGRect.zero
         guard AXValueGetValue(b as! AXValue, .cgRect, &rect), rect.width > 0 || rect.height > 0,
               let primary = NSScreen.screens.first else { return nil }
-        return NSPoint(x: rect.maxX, y: primary.frame.height - rect.minY)
+        return NSPoint(x: rect.midX, y: primary.frame.height - rect.minY)
     }
 
     /// Apps où un double-clic ouvre au lieu de sélectionner (le Finder copierait le nom du fichier).
@@ -237,7 +237,7 @@ final class SelectionPanel: NSPanel {
                 guard let self, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                 self.element = el; self.text = text; self.pid = pid
-                self.show(at: p)
+                self.show(at: el.flatMap { self.selectionPoint($0) } ?? p)
             }
         }
     }
@@ -341,7 +341,7 @@ final class SelectionPanel: NSPanel {
         model.instruction = ""
         model.busy = nil
         let size = host.fittingSize
-        var origin = NSPoint(x: p.x + 6, y: p.y + 4)
+        var origin = NSPoint(x: p.x - size.width / 2, y: p.y + 6)   // centrée au-dessus de la sélection
         if let v = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) })?.visibleFrame {
             origin.x = min(max(origin.x, v.minX), v.maxX - size.width)
             origin.y = min(max(origin.y, v.minY), v.maxY - size.height)
