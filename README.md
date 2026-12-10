@@ -10,6 +10,7 @@ Ce qu'il sait faire :
 - **Regarder ton écran** pour répondre à une question sur ce que tu vois (Ctrl + Option + I).
 - **Retoucher le texte sélectionné**, partout sur le Mac : une petite bulle apparaît au-dessus de la sélection pour le corriger, le reformuler ou l'expliquer.
 - **Garder l'historique** de vos conversations, ouvert par le bouton horloge de sa bulle.
+- **Se souvenir de toi** : ton prénom, tes goûts, tes projets… Pom les retient d'une conversation à l'autre (fichier `~/.claude/compagnon-chat/memoire.md`). Dis-lui « oublie ça » pour qu'il l'efface ; clic droit sur Pom › « Ce que Pom sait de toi » pour lire ou corriger sa mémoire, ou l'effacer.
 - **Changer de tête** : plusieurs personnages, styles et couleurs (clic droit sur Pom).
 - **Vivre sa vie** : ses yeux suivent la souris, il réagit quand on le touche, et s'endort quand rien ne se passe.
 - **Se mettre à jour** tout seul (voir plus bas).

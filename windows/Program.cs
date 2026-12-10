@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -45,6 +46,61 @@ class PomWindow : Window
     static readonly string ChatDir = IOPath.Combine(Claude, "compagnon-chat");
 
     const string PomSystem = "Tu es Pom, un petit compagnon posé sur le bureau de l'ordinateur. Réponds en français, de façon courte et naturelle (1 à 4 phrases), sans titres, sans listes et sans mise en forme Markdown.";
+    // Mémoire de Pom : ce qu'il retient de toi d'une conversation à l'autre (même fichier que sur Mac).
+    static readonly string MemoryFile = IOPath.Combine(ChatDir, "memoire.md");
+    const string MemoryHeader = "# Ce que Pom sait de toi\n\nUne ligne par souvenir. Tu peux en corriger ou en supprimer, Pom relit ce fichier à chaque question.\n\n";
+    static readonly Regex MemoryTag = new(@"\[\[\s*(retenir|oublier)\s*:\s*(.+?)\s*\]\]", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+    static System.Collections.Generic.List<string> MemoryFacts() =>
+        File.Exists(MemoryFile)
+            ? File.ReadAllLines(MemoryFile).Select(l => l.Trim()).Where(l => l.StartsWith("- "))
+                .Select(l => l[2..].Trim()).Where(l => l.Length > 0).ToList()
+            : new();
+
+    static void SaveMemory(System.Collections.Generic.List<string> list)
+    {
+        Directory.CreateDirectory(ChatDir);
+        var body = MemoryHeader + string.Concat(list.Select(f => "- " + f + "\n"));
+        File.WriteAllText(MemoryFile, body.Replace("\n", Environment.NewLine), new UTF8Encoding(false));
+    }
+
+    static string MemoryPrompt()
+    {
+        var known = MemoryFacts();
+        var s = "\n\nTu as une mémoire qui dure d'une conversation à l'autre. ";
+        s += known.Count == 0 ? "Tu ne sais encore rien de la personne."
+            : "Ce que tu sais déjà de la personne (sers-t'en naturellement, sans le réciter) :\n" + string.Join("\n", known.Select(f => "- " + f));
+        s += "\n\nQuand la personne te dit quelque chose d'utile à retenir pour plus tard (son prénom, ses goûts, ses projets, ses habitudes, ou quand elle te demande de t'en souvenir), ajoute tout à la fin de ta réponse une ligne [[retenir: le fait en une phrase courte]]. ";
+        s += "Si elle te demande d'oublier quelque chose ou si un souvenir est devenu faux, ajoute [[oublier: quelques mots du souvenir]]. ";
+        s += "Ne retiens jamais de mot de passe, de code ni de donnée bancaire ou de santé. Ne parle jamais de ces balises : la personne ne les voit pas.";
+        return s;
+    }
+
+    /// Applique les balises [[retenir: …]] et [[oublier: …]] de la réponse et rend le texte sans elles.
+    static string AbsorbMemory(string answer)
+    {
+        var matches = MemoryTag.Matches(answer);
+        if (matches.Count == 0) return answer;
+        var list = MemoryFacts();
+        foreach (Match m in matches)
+        {
+            var text = m.Groups[2].Value.Replace("\n", " ").Trim();
+            if (m.Groups[1].Value.ToLowerInvariant() == "retenir")
+            {
+                if (!list.Any(f => string.Equals(f, text, StringComparison.OrdinalIgnoreCase))) list.Add(text);
+            }
+            else
+            {
+                var low = text.ToLowerInvariant();
+                var words = low.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => w.Length > 1).ToArray();
+                list.RemoveAll(f => { var fl = f.ToLowerInvariant(); return fl.Contains(low) || (words.Length > 0 && words.All(w => fl.Contains(w))); });
+            }
+        }
+        if (list.Count > 80) list.RemoveRange(0, list.Count - 80);
+        SaveMemory(list);
+        return MemoryTag.Replace(answer, "").Trim();
+    }
+
     const string ContinueLink = "claude://code/continue?session=last&source=desktop_action";
 
     static readonly Brush Ink = Rgb(0x2B, 0x2D, 0x33);
@@ -304,6 +360,19 @@ class PomWindow : Window
         menu.Items.Add("Parler à Pom (Ctrl+Alt+I)", null, (_, _) => OpenInput(toCode: false));
         menu.Items.Add("Envoyer à Claude Code (Ctrl+Alt+U)", null, (_, _) => OpenInput(toCode: true));
         menu.Items.Add(new WF.ToolStripSeparator());
+        menu.Items.Add("Ce que Pom sait de toi…", null, (_, _) =>
+        {
+            if (!File.Exists(MemoryFile)) SaveMemory(new());
+            Process.Start(new ProcessStartInfo("notepad.exe", "\"" + MemoryFile + "\"") { UseShellExecute = true });
+        });
+        menu.Items.Add("Effacer sa mémoire…", null, (_, _) =>
+        {
+            if (System.Windows.MessageBox.Show("Pom oubliera tout ce qu'il a retenu de toi. L'historique des conversations reste.",
+                    "Effacer la mémoire de Pom ?", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+            SaveMemory(new());
+            Say("J'ai tout oublié… on se présente ?");
+        });
+        menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("Quitter Pom", null, (_, _) => { tray.Visible = false; Application.Current.Shutdown(); });
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) ToggleVisible(); };
@@ -439,7 +508,7 @@ class PomWindow : Window
         };
         foreach (var a in new[] { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                                   "--tools", "", "--strict-mcp-config", "--setting-sources", "project",
-                                  "--append-system-prompt", PomSystem })
+                                  "--append-system-prompt", PomSystem + MemoryPrompt() })
             psi.ArgumentList.Add(a);
         if (chatSession != null && (DateTime.Now - lastChat).TotalMinutes < 30)
         {
@@ -471,6 +540,7 @@ class PomWindow : Window
                     lastChat = DateTime.Now;
                     var isError = r.TryGetProperty("is_error", out var ie) && ie.GetBoolean();
                     var text = r.TryGetProperty("result", out var res) ? res.GetString() ?? "" : "";
+                    if (!isError) text = AbsorbMemory(text);
                     return (text.Length > 0 ? text : "Je n'ai pas de réponse.", !isError);
                 }
                 catch (Exception) { }

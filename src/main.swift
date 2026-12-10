@@ -748,9 +748,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let gal = NSMenuItem(title: "Choisir un personnage…", action: #selector(showGallery), keyEquivalent: "")
         gal.target = self
         menu.addItem(gal)
+        addMemoryItems(to: menu, live: false)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quitter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
+    }
+
+    /// « Ce que Pom sait de toi » et « Effacer sa mémoire ».
+    /// `live` : menu reconstruit à chaque ouverture (clic droit), on peut y compter les souvenirs.
+    func addMemoryItems(to menu: NSMenu, live: Bool = true) {
+        menu.addItem(.separator())
+        let n = live ? PomMemory.shared.facts.count : 0
+        let show = NSMenuItem(title: n == 0 ? "Ce que Pom sait de toi…" : "Ce que Pom sait de toi (\(n))…",
+                              action: #selector(showMemory), keyEquivalent: "")
+        show.target = self
+        show.toolTip = "Ouvre sa mémoire : tu peux la lire, la corriger ou retirer un souvenir."
+        menu.addItem(show)
+        guard !live || n > 0 else { return }     // rien à effacer
+        let clear = NSMenuItem(title: "Effacer sa mémoire…", action: #selector(clearMemory), keyEquivalent: "")
+        clear.target = self
+        menu.addItem(clear)
+    }
+
+    @objc func showMemory() {
+        PomMemory.shared.ensureFile()
+        let edit = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+        NSWorkspace.shared.open([PomMemory.shared.file], withApplicationAt: edit, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    @objc func clearMemory() {
+        let alert = NSAlert()
+        alert.messageText = "Effacer la mémoire de Pom ?"
+        alert.informativeText = "Pom oubliera tout ce qu'il a retenu de toi. L'historique des conversations reste."
+        alert.addButton(withTitle: "Effacer")
+        alert.addButton(withTitle: "Annuler")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        PomMemory.shared.clear()
+        say("J'ai tout oublié… on se présente ?")
     }
 
     var toggleItem: NSMenuItem?
@@ -1083,6 +1118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         colors.submenu = sub
         menu.addItem(colors)
+        addMemoryItems(to: menu)
         panel.ignoresMouseEvents = false
         NSMenu.popUpContextMenu(menu, with: event, for: touch)
     }
@@ -1711,6 +1747,77 @@ final class Dictation {
     }
 }
 
+// MARK: - Mémoire de Pom
+
+/// Ce que Pom retient de toi d'une conversation à l'autre, dans ~/.claude/compagnon-chat/memoire.md
+/// (une ligne « - … » par souvenir ; le fichier se lit et se corrige à la main).
+final class PomMemory {
+    static let shared = PomMemory()
+    let file = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude/compagnon-chat/memoire.md")
+    private let header = "# Ce que Pom sait de toi\n\nUne ligne par souvenir. Tu peux en corriger ou en supprimer, Pom relit ce fichier à chaque question.\n\n"
+    private let limit = 80
+
+    var facts: [String] {
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n").compactMap { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("- ") else { return nil }
+            let f = t.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            return f.isEmpty ? nil : f
+        }
+    }
+
+    private func save(_ list: [String]) {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let body = header + list.map { "- " + $0 }.joined(separator: "\n") + (list.isEmpty ? "" : "\n")
+        try? body.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    /// Crée le fichier vide s'il n'existe pas (pour l'ouvrir depuis le menu).
+    func ensureFile() { if !FileManager.default.fileExists(atPath: file.path) { save([]) } }
+    func clear() { save([]) }
+
+    /// À ajouter au rôle de Pom : ce qu'il sait déjà et comment retenir ou oublier.
+    var prompt: String {
+        let known = facts
+        var s = "\n\nTu as une mémoire qui dure d'une conversation à l'autre. "
+        s += known.isEmpty ? "Tu ne sais encore rien de la personne."
+            : "Ce que tu sais déjà de la personne (sers-t'en naturellement, sans le réciter) :\n" + known.map { "- " + $0 }.joined(separator: "\n")
+        s += "\n\nQuand la personne te dit quelque chose d'utile à retenir pour plus tard (son prénom, ses goûts, ses projets, ses habitudes, ou quand elle te demande de t'en souvenir), ajoute tout à la fin de ta réponse une ligne [[retenir: le fait en une phrase courte]]. "
+        s += "Si elle te demande d'oublier quelque chose ou si un souvenir est devenu faux, ajoute [[oublier: quelques mots du souvenir]]. "
+        s += "Ne retiens jamais de mot de passe, de code ni de donnée bancaire ou de santé. Ne parle jamais de ces balises : la personne ne les voit pas."
+        return s
+    }
+
+    /// Applique les balises [[retenir: …]] et [[oublier: …]] de la réponse et rend le texte sans elles.
+    func absorb(_ answer: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: #"\[\[\s*(retenir|oublier)\s*:\s*(.+?)\s*\]\]"#,
+                                                options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return answer }
+        let ns = answer as NSString
+        let matches = re.matches(in: answer, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return answer }
+        var list = facts
+        for m in matches {
+            let verb = ns.substring(with: m.range(at: 1)).lowercased()
+            let text = ns.substring(with: m.range(at: 2)).replacingOccurrences(of: "\n", with: " ")
+            if verb == "retenir" {
+                if !list.contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) { list.append(text) }
+            } else {
+                let words = text.lowercased().split(separator: " ").filter { $0.count > 1 }
+                list.removeAll { f in
+                    let low = f.lowercased()
+                    return low.contains(text.lowercased()) || (!words.isEmpty && words.allSatisfy { low.contains($0) })
+                }
+            }
+        }
+        if list.count > limit { list.removeFirst(list.count - limit) }
+        save(list)
+        return re.stringByReplacingMatches(in: answer, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 // MARK: - Chat direct avec Pom
 
 /// Pose les questions à Claude avec le programme « claude » livré dans l'app Claude.
@@ -1770,7 +1877,7 @@ final class PomChat {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     "--tools", "", "--strict-mcp-config",
                     "--setting-sources", "project",
-                    "--append-system-prompt", system]
+                    "--append-system-prompt", system + PomMemory.shared.prompt]
         if let id = sessionID, let at = lastAt, Date().timeIntervalSince(at) < 30 * 60 { args += ["--resume", id] }
         else { history = []; conversationID = nil }
         let p = Process()
@@ -1809,9 +1916,10 @@ final class PomChat {
                 }
                 self.sessionID = json["session_id"] as? String ?? self.sessionID
                 self.lastAt = Date()
-                self.history.append((question, result))
+                let reply = PomMemory.shared.absorb(result)
+                self.history.append((question, reply))
                 if self.conversationID == nil { self.conversationID = UUID().uuidString }
-                done(result, true)
+                done(reply, true)
             }
         }
     }
