@@ -3360,9 +3360,19 @@ struct MarkdownText: View {
         return out
     }
 
-    private func inline(_ s: String) -> Text {
+    /// Texte normal en poids régulier, **gras** en vrai gras pour qu'il ressorte.
+    private func inline(_ s: String, size: CGFloat = 14, base: Font.Weight = .regular) -> Text {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return Text((try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s))
+        var a = (try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s)
+        for run in a.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            let strong = intent.contains(.stronglyEmphasized)
+            var f = Font.system(size: size, weight: strong ? .bold : base, design: .rounded)
+            if intent.contains(.emphasized) { f = f.italic() }
+            a[run.range].font = f
+            if strong { a[run.range].foregroundColor = Color.primary }
+        }
+        return Text(a)
     }
 
     var body: some View {
@@ -3372,23 +3382,22 @@ struct MarkdownText: View {
                 case .gap:
                     Color.clear.frame(height: 3)
                 case .heading(let t, let level):
-                    inline(t)
-                        .font(.system(size: level <= 1 ? 16 : 15, weight: .bold, design: .rounded))
+                    inline(t, size: level <= 1 ? 16 : 15, base: .bold)
                         .padding(.top, 2)
                 case .bullet(let mark, let t, let indent):
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(mark).font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
                             .frame(minWidth: 10, alignment: .trailing)
-                        inline(t).font(.system(size: 14, weight: .medium, design: .rounded))
+                        inline(t)
                     }
                     .padding(.leading, CGFloat(indent) * 14)
                 case .para(let t):
-                    inline(t).font(.system(size: 14, weight: .medium, design: .rounded))
+                    inline(t)
                 }
             }
         }
         .lineSpacing(1.5)
-        .foregroundStyle(Color.primary)
+        .foregroundStyle(Color.primary.opacity(0.88))
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
     }
