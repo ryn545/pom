@@ -549,14 +549,14 @@ struct Buddy: View {
                 .onExitCommand { mood.onCancel?() }
             if mood.target == .chat {
                 Button { mood.onAttach?() } label: {
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                         .background(Circle().fill(Color.primary.opacity(0.07)))
                 }
                 .buttonStyle(HoverGlow())
-                .help("Joindre des photos ou des vidéos (ou glisse-les sur Pom, ou colle-les)")
+                .help("Fichiers, photos, dossier, commandes slash, plug-ins")
                 Button { mood.lookScreen.toggle() } label: {
                     Image(systemName: mood.lookScreen ? "eye.fill" : "eye")
                         .font(.system(size: 11, weight: .semibold))
@@ -602,7 +602,7 @@ struct Buddy: View {
     private func send() {
         var text = mood.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty, mood.target == .chat, !mood.attachments.isEmpty {
-            text = mood.attachments.contains { $0.isVideo } ? "Regarde ce que je t'envoie." : "Regarde cette photo."
+            text = mood.attachments.allSatisfy({ $0.image != nil }) ? "Regarde cette photo." : "Regarde ce que je t'envoie."
         }
         guard !text.isEmpty else { return }
         mood.onSubmit?(text)
@@ -626,6 +626,93 @@ struct Buddy: View {
     }
 }
 
+/// Skills (commandes slash) et plug-ins de Claude Code, prêtés au Claude de Pom.
+enum PomExtras {
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+    /// Petit plug-in « pom » qui donne au Claude de Pom les skills de ~/.claude/skills.
+    static let pluginDir = home.appendingPathComponent(".claude/compagnon-chat/pom-plugin")
+
+    struct Plugin { let key: String; let name: String; let path: String }
+    struct Command { let name: String; let about: String }
+
+    static var enabled: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: "pomPlugins") ?? [])
+    }
+    static func toggle(_ key: String) {
+        var e = enabled
+        if e.contains(key) { e.remove(key) } else { e.insert(key) }
+        UserDefaults.standard.set(Array(e), forKey: "pomPlugins")
+    }
+
+    static func installedPlugins() -> [Plugin] {
+        let f = home.appendingPathComponent(".claude/plugins/installed_plugins.json")
+        guard let d = try? Data(contentsOf: f), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [] }
+        let all = (j["plugins"] as? [String: Any]) ?? j
+        return all.compactMap { key, v in
+            let entry = (v as? [[String: Any]])?.first ?? (v as? [String: Any])
+            guard let path = entry?["installPath"] as? String, FileManager.default.fileExists(atPath: path) else { return nil }
+            return Plugin(key: key, name: String(key.split(separator: "@").first ?? Substring(key)), path: path)
+        }.sorted { $0.name < $1.name }
+    }
+
+    private static func skillAbout(_ file: URL) -> String {
+        guard let t = try? String(contentsOf: file, encoding: .utf8) else { return "" }
+        for line in t.split(separator: "\n").prefix(15) where line.hasPrefix("description:") {
+            return String(line.dropFirst(12).trimmingCharacters(in: CharacterSet(charactersIn: " \"'")).prefix(200))
+        }
+        return ""
+    }
+
+    private static func skills(in dir: URL, prefix: String) -> [Command] {
+        let fm = FileManager.default
+        var out: [Command] = []
+        for name in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("skills").path)) ?? [] {
+            let f = dir.appendingPathComponent("skills/\(name)/SKILL.md")
+            if fm.fileExists(atPath: f.path) { out.append(Command(name: prefix + name, about: skillAbout(f))) }
+        }
+        for name in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("commands").path)) ?? [] where name.hasSuffix(".md") {
+            let f = dir.appendingPathComponent("commands/\(name)")
+            out.append(Command(name: prefix + String(name.dropLast(3)), about: skillAbout(f)))
+        }
+        return out.sorted { $0.name < $1.name }
+    }
+
+    /// Commandes slash proposées : tes skills, puis celles des plug-ins activés pour Pom.
+    static func commands() -> [Command] {
+        var out = skills(in: home.appendingPathComponent(".claude"), prefix: "")
+        for p in installedPlugins() where enabled.contains(p.key) {
+            out += skills(in: URL(fileURLWithPath: p.path), prefix: p.name + ":")
+        }
+        return out
+    }
+
+    /// « /nom » d'un skill perso devient « /pom:nom », son nom dans le plug-in de Pom.
+    static func rewrite(_ text: String) -> String {
+        guard text.hasPrefix("/") else { return text }
+        let word = String(text.dropFirst().prefix { !$0.isWhitespace })
+        guard !word.contains(":"),
+              FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/skills/\(word)/SKILL.md").path)
+        else { return text }
+        return "/pom:" + text.dropFirst()
+    }
+
+    static func args() -> [String] {
+        let fm = FileManager.default
+        let manifest = pluginDir.appendingPathComponent(".claude-plugin/plugin.json")
+        if !fm.fileExists(atPath: manifest.path) {
+            try? fm.createDirectory(at: manifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(#"{"name":"pom","description":"Les skills de Claude Code, pour Pom"}"#.utf8).write(to: manifest)
+        }
+        let link = pluginDir.appendingPathComponent("skills")
+        if (try? fm.destinationOfSymbolicLink(atPath: link.path)) == nil {
+            try? fm.createSymbolicLink(at: link, withDestinationURL: home.appendingPathComponent(".claude/skills"))
+        }
+        var a = ["--plugin-dir", pluginDir.path]
+        for p in installedPlugins() where enabled.contains(p.key) { a += ["--plugin-dir", p.path] }
+        return a
+    }
+}
+
 /// Une photo ou une vidéo jointe à une question.
 struct Attachment: Identifiable, Equatable {
     let id = UUID()
@@ -633,6 +720,9 @@ struct Attachment: Identifiable, Equatable {
     let image: NSImage?
     let isVideo: Bool
     let thumb: NSImage
+    /// Fichier (PDF, texte…) ou dossier : Claude le lit lui-même à partir du chemin.
+    var isFile = false
+    var isFolder = false
 
     static func == (a: Attachment, b: Attachment) -> Bool { a.id == b.id }
 
@@ -649,14 +739,18 @@ struct Attachment: Identifiable, Equatable {
             let cg = try? gen.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil)
             self.url = url; image = nil; isVideo = true
             thumb = cg.map { NSImage(cgImage: $0, size: .zero) } ?? NSImage(systemSymbolName: "film", accessibilityDescription: nil)!
-        } else { return nil }
+        } else {
+            var dir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &dir) else { return nil }
+            self.url = url; image = nil; isVideo = false
+            thumb = NSWorkspace.shared.icon(forFile: url.path)
+            if dir.boolValue { isFolder = true } else { isFile = true }
+        }
     }
 
     /// Fichiers et images présents dans un presse-papiers (glisser-déposer, Cmd+V).
     static func read(_ pb: NSPasteboard) -> ([URL], [NSImage]) {
-        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
-            .filter { u in let t = UTType(filenameExtension: u.pathExtension) ?? .data
-                      return t.conforms(to: .image) || t.conforms(to: .audiovisualContent) }
+        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if !urls.isEmpty { return (urls, []) }
         guard pb.canReadObject(forClasses: [NSImage.self], options: nil) else { return ([], []) }
         return ([], (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage]) ?? [])
@@ -711,7 +805,11 @@ struct Attachment: Identifiable, Equatable {
             var images: [Data] = []
             var parts: [String] = []
             var photos = 0
+            var files: [String] = []
             for a in items {
+                if (a.isFile || a.isFolder), let url = a.url {
+                    files.append((a.isFolder ? "le dossier " : "le fichier ") + url.path); continue
+                }
                 if let img = a.image {
                     if let d = jpeg(img) { images.append(d); photos += 1 }
                     continue
@@ -740,7 +838,10 @@ struct Attachment: Identifiable, Equatable {
                 parts.append(line)
             }
             if photos > 0 { parts.append(photos == 1 ? "1 photo" : "\(photos) photos") }
-            let note = "\n\n(Pièces jointes, dans l'ordre des images ci-dessus : " + parts.joined(separator: " ; ") + ".)"
+            var note = parts.isEmpty ? "" : "\n\n(Pièces jointes, dans l'ordre des images ci-dessus : " + parts.joined(separator: " ; ") + ".)"
+            if !files.isEmpty {
+                note += "\n\n(Je te joins " + files.joined(separator: " ; ") + ". Lis-les avec tes outils avant de répondre.)"
+            }
             DispatchQueue.main.async { done(images, note) }
         }
     }
@@ -988,12 +1089,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.contentView = container
 
         mood.onSubmit = { [weak self] text in self?.submit(text) }
-        mood.onAttach = { [weak self] in self?.pickAttachments() }
+        mood.onAttach = { [weak self] in self?.showPlusMenu() }
         mood.onDropFiles = { [weak self] urls, images in self?.attach(urls: urls, images: images) }
         // Cmd+V avec une image (ou un fichier photo/vidéo) copiée : on la joint.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "v",
+            guard let self, e.modifierFlags.contains(.command),
                   self.mood.inputOpen, self.mood.target == .chat else { return e }
+            if e.charactersIgnoringModifiers == "u" { self.pickAttachments(); return nil }
+            guard e.charactersIgnoringModifiers == "v" else { return e }
             let pb = NSPasteboard.general
             let (urls, images) = Attachment.read(pb)
             if urls.isEmpty && images.isEmpty { return e }
@@ -1610,12 +1713,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.inputOpen = true
     }
 
-    /// Fenêtre « Ouvrir » pour choisir des photos ou des vidéos.
-    func pickAttachments() {
+    /// Le menu « + » de la bulle : fichiers et photos, dossier, commandes slash, plug-ins.
+    func showPlusMenu() {
+        let menu = NSMenu()
+        func item(_ title: String, _ symbol: String, key: String = "", _ action: Selector) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.target = self
+            i.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            return i
+        }
+        menu.addItem(item("Ajouter des fichiers ou des photos", "paperclip", key: "u", #selector(menuPickFiles)))
+        menu.addItem(item("Ajouter un dossier", "folder", #selector(menuPickFolder)))
+
+        let slash = item("Commandes slash", "slash.circle", #selector(noop))
+        let sm = NSMenu()
+        let cmds = PomExtras.commands()
+        if cmds.isEmpty { sm.addItem(NSMenuItem(title: "Aucune commande", action: nil, keyEquivalent: "")) }
+        for c in cmds {
+            let i = NSMenuItem(title: "/" + c.name, action: #selector(menuPickCommand(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = c.name
+            i.toolTip = c.about
+            sm.addItem(i)
+        }
+        slash.submenu = sm
+        menu.addItem(slash)
+
+        let plugins = item("Plug-ins", "powerplug", #selector(noop))
+        let pm = NSMenu()
+        let installed = PomExtras.installedPlugins()
+        if installed.isEmpty { pm.addItem(NSMenuItem(title: "Aucun plug-in installé", action: nil, keyEquivalent: "")) }
+        for pl in installed {
+            let i = NSMenuItem(title: pl.name, action: #selector(menuTogglePlugin(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = pl.key
+            i.state = PomExtras.enabled.contains(pl.key) ? .on : .off
+            pm.addItem(i)
+        }
+        plugins.submenu = pm
+        menu.addItem(plugins)
+
+        panel.allowKey = true
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc func noop() {}
+    @objc func menuPickFiles() { pickAttachments() }
+    @objc func menuPickFolder() { pickAttachments(folder: true) }
+    @objc func menuPickCommand(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        let rest = mood.draft.trimmingCharacters(in: .whitespaces)
+        mood.draft = "/\(name) " + (rest.hasPrefix("/") ? "" : rest)
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+    @objc func menuTogglePlugin(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        PomExtras.toggle(key)
+        say(PomExtras.enabled.contains(key) ? "Plug-in \(sender.title) activé" : "Plug-in \(sender.title) désactivé")
+    }
+
+    /// Fenêtre « Ouvrir » pour choisir des fichiers, des photos, des vidéos — ou un dossier.
+    func pickAttachments(folder: Bool = false) {
         let open = NSOpenPanel()
-        open.allowedContentTypes = [.image, .movie, .audiovisualContent]
+        open.canChooseDirectories = folder
+        open.canChooseFiles = !folder
         open.allowsMultipleSelection = true
-        open.message = "Choisis des photos ou des vidéos à montrer à Pom"
+        open.message = folder ? "Choisis un dossier à montrer à Pom" : "Choisis des fichiers ou des photos à montrer à Pom"
         open.prompt = "Joindre"
         panel.allowKey = true
         NSApp.activate(ignoringOtherApps: true)
@@ -1992,7 +2156,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func askPom(_ text: String, look: Bool = false, attachments: [Attachment] = []) {
         cardDismissed = nil
         cardCodeSession = nil
-        let detail = attachments.contains { $0.isVideo } ? "Je regarde ta vidéo…"
+        let detail = attachments.contains { $0.isFolder } ? "Je parcours ton dossier…"
+            : attachments.contains { $0.isFile } ? "Je lis ton fichier…"
+            : attachments.contains { $0.isVideo } ? "Je regarde ta vidéo…"
             : !attachments.isEmpty ? (attachments.count > 1 ? "Je regarde tes photos…" : "Je regarde ta photo…")
             : look ? "Je regarde ton écran…" : "Réflexion…"
         chatCard = Card(title: oneLine(text), detail: detail, done: false, target: .chat, local: true)
@@ -2000,6 +2166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pomThinking = true
         refreshCard()
         if !attachments.isEmpty {
+            pendingDirs = attachments.compactMap { a in
+                guard let u = a.url, a.isFile || a.isFolder else { return nil }
+                return a.isFolder ? u.path : u.deletingLastPathComponent().path
+            }
             Attachment.prepare(attachments) { [weak self] images, note in
                 guard let self else { return }
                 if look {
@@ -2058,9 +2228,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Dossiers des fichiers joints, ouverts à Claude pour la prochaine question.
+    var pendingDirs: [String] = []
+
     func sendToPom(_ text: String, images: [Data], note: String = "") {
         if !images.isEmpty { chatCard?.detail = "Réflexion…"; refreshCard() }
-        pomChat.ask(text, images: images, note: note) { [weak self] answer, ok in
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let dirs = Set(pendingDirs.filter { !$0.hasPrefix(home + "/") })
+        pendingDirs = []
+        pomChat.ask(text, images: images, note: note, dirs: Array(dirs)) { [weak self] answer, ok in
             guard let self else { return }
             self.pomThinking = false
             self.chatCard?.detail = ok ? self.oneLine(answer) : answer
@@ -2700,7 +2876,7 @@ final class PomChat {
         history = c.turns.map { ($0.q, $0.a) }
     }
 
-    func ask(_ question: String, images: [Data] = [], note: String = "", done: @escaping (String, Bool) -> Void) {
+    func ask(_ question: String, images: [Data] = [], note: String = "", dirs: [String] = [], done: @escaping (String, Bool) -> Void) {
         guard let bin = binary else { done("Claude n'est pas installé.", false); return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // La question part en JSON sur l'entrée standard, avec la capture d'écran s'il y en a une.
@@ -2709,18 +2885,20 @@ final class PomChat {
             content.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg",
                                                          "data": image.base64EncodedString()]])
         }
-        content.append(["type": "text", "text": question + note])
+        content.append(["type": "text", "text": PomExtras.rewrite(question) + note])
         let message: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
         guard var input = try? JSONSerialization.data(withJSONObject: message) else { done("Erreur interne.", false); return }
         input.append(0x0A)
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                     // Internet et lecture des fichiers ; rien qui modifie le Mac.
-                    "--tools", "WebSearch,WebFetch,Read,Glob,Grep,Bash",
-                    "--allowedTools", "WebSearch,WebFetch,Read,Glob,Grep,Bash(mdfind:*),Bash(ls:*)",
+                    "--tools", "WebSearch,WebFetch,Read,Glob,Grep,Bash,Skill",
+                    "--allowedTools", "WebSearch,WebFetch,Read,Glob,Grep,Bash(mdfind:*),Bash(ls:*),Skill",
                     "--add-dir", FileManager.default.homeDirectoryForCurrentUser.path,
                     "--strict-mcp-config",
                     "--setting-sources", "project",
                     "--append-system-prompt", system + LiveContext.shared.prompt() + PomMemory.shared.prompt]
+        args += PomExtras.args()
+        for d in dirs { args += ["--add-dir", d] }
         if let id = sessionID, let at = lastAt, Date().timeIntervalSince(at) < 30 * 60 { args += ["--resume", id] }
         else { history = []; conversationID = nil }
         let p = Process()
