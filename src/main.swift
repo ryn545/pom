@@ -118,9 +118,12 @@ final class Mood: ObservableObject {
     /// Historique de l'app Claude (Chat et Code), et la source affichée.
     @Published var appConversations: [PomConversation] = []
     @Published var appLoading = false
+    @Published var runningSessions: [PomConversation] = []
     @Published var historyFromApp = false
     /// Chat ou Code : ce que montre l'historique.
     @Published var historyKind: Target = .chat
+    /// L'historique montre les sessions en cours (clic sur les trois points).
+    @Published var historyRunning = false
     /// Section « Épinglées » de l'historique : repliée par défaut.
     @Published var pinsOpen = false
     var onTogglePin: ((PomConversation) -> Void)?
@@ -458,24 +461,29 @@ struct Buddy: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Image(systemName: "clock").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                Text(mood.historyKind == .code ? "Code" : "Chat").font(.system(size: 12.5, weight: .bold, design: .rounded))
+                Text(mood.historyRunning ? "En cours" : mood.historyKind == .code ? "Code" : "Chat")
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
                 Spacer(minLength: 4)
-                Picker("", selection: $mood.historyFromApp) {
-                    Text("Claude App").tag(true)
-                    Text("Pom").tag(false)
+                if !mood.historyRunning {
+                    Picker("", selection: $mood.historyFromApp) {
+                        Text("Claude App").tag(true)
+                        Text("Pom").tag(false)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
+                    Spacer(minLength: 4)
                 }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
-                Spacer(minLength: 4)
                 smallIcon("xmark", help: "Fermer") { mood.onCloseHistory?() }
             }
             .padding(.horizontal, 12).padding(.top, 9)
             let kind = mood.historyKind == .code ? "code" : "chat"
-            let list = (mood.historyFromApp ? mood.appConversations : mood.conversations).filter { $0.kind == kind }
+            let list = mood.historyRunning ? mood.runningSessions
+                : (mood.historyFromApp ? mood.appConversations : mood.conversations).filter { $0.kind == kind }
             if list.isEmpty {
                 Group {
-                    if mood.historyFromApp && mood.appLoading { ProgressView().controlSize(.small) }
+                    if mood.historyFromApp && mood.appLoading && !mood.historyRunning { ProgressView().controlSize(.small) }
                     else {
-                        Text(mood.historyFromApp
+                        Text(mood.historyRunning ? "Aucune session en cours."
+                             : mood.historyFromApp
                              ? (kind == "code" ? "Aucune session Code dans l'app Claude." : "Aucune discussion trouvée. Ouvre l'app Claude une fois pour la mettre à jour.")
                              : "Pas encore de conversation avec Pom.")
                     }
@@ -1041,6 +1049,16 @@ final class BuddyPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// Zone transparente sur les trois points du travail : un clic montre les sessions en cours.
+final class DotsView: NSView {
+    var onClick: (() -> Void)?
+    var active = false
+    override func hitTest(_ point: NSPoint) -> NSView? { active ? super.hitTest(point) : nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) { onClick?() }
+}
+
 /// Vue transparente posée sur le personnage : clic, glisser.
 final class TouchView: NSView {
     var onClick: (() -> Void)?
@@ -1121,6 +1139,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return NSRect(x: c.x - h.width / 2, y: c.y - h.height / 2, width: h.width, height: h.height)
     }
 
+    /// Les trois points du travail sont affichés (une session Claude Code travaille).
+    var dotsShown: Bool { mood.face == .working && hookWorking && !mood.attention }
+    /// Les trois points, en haut à droite du personnage, débordant de sa zone.
+    var dotsRect: NSRect {
+        let s = Layout.pomScale, b = mood.skin.baseHit
+        let x = Layout.bodyCenter.x + (b.width / 2 + 4) * s
+        let y = Layout.size.height - Layout.bodyCenter.y + (b.height / 2 + mood.skin.baseTopExtra * 0.5 + 4) * s
+        return NSRect(x: x - 24, y: y - 16, width: 48, height: 32)
+    }
+    var dotsView: DotsView!
+
     /// Dossier tenu à jour par les hooks de Claude Code : un fichier par session qui travaille.
     let statusDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon")
     /// Un fichier par session qui attend une réponse (question, permission).
@@ -1167,10 +1196,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         touch.onRightClick = { [weak self] e in self?.showSkinMenu(e) }
         touch.onDotClick = { [weak self] in self?.openWaitingSession() }
         touch.dotRect = { [weak self] in
-            guard let self, self.mood.attention else { return nil }
+            guard let self else { return nil }
             let h = self.mood.skin.hit
             // Coin haut-droit de la zone, un peu élargi pour viser facilement.
-            return NSRect(x: h.width - 22, y: h.height - 22, width: 22, height: 22)
+            if self.mood.attention { return NSRect(x: h.width - 22, y: h.height - 22, width: 22, height: 22) }
+            return nil
         }
         touch.onClick = { [weak self] in self?.clicked() }
         touch.registerForDraggedTypes([.fileURL, .tiff, .png])
@@ -1179,6 +1209,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         touch.onDrag = { [weak self] dx in self?.mood.tilt = max(-14, min(14, Double(-dx) * 1.5)) }
         touch.onDragEnd = { [weak self] in self?.dragEnded() }
         container.addSubview(touch)
+        dotsView = DotsView(frame: dotsRect)
+        dotsView.onClick = { [weak self] in self?.openRunning() }
+        container.addSubview(dotsView)
         panel.contentView = container
 
         mood.onSubmit = { [weak self] text in self?.submit(text) }
@@ -1438,8 +1471,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             && speechRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
         let overCard = mood.card != nil && !mood.inputOpen
             && cardRect().insetBy(dx: -4, dy: -4).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+        dotsView.frame = dotsRect
+        dotsView.active = dotsShown
+        let overDots = dotsShown && dotsRect.offsetBy(dx: f.minX, dy: f.minY).contains(m)
         let overListen = mood.glowing && listenRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
-        if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard || overListen) }
+        if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard || overListen || overDots) }
 
         if m != lastMouse {
             lastMouse = m
@@ -2071,6 +2107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Si GitHub a une version plus récente que celle notée à l'installation, Pom le dit (clic = installer).
     func checkForUpdate() {
+        // Sur un Mac mis à jour automatiquement (defaults write local.compagnon autoUpdates -bool true) : jamais de bulle.
+        guard !UserDefaults.standard.bool(forKey: "autoUpdates") else { return }
         let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon-version")
         guard let installed = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
               installed.count == 40,
@@ -2199,7 +2237,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Session Code de la carte affichée, quand elle vient de l'historique.
     var cardCodeSession: String?
 
+    /// Les trois points : la liste des sessions Code qui travaillent, pour en ouvrir une.
+    func openRunning() {
+        let fm = FileManager.default
+        let now = Date()
+        let ids = Set((try? fm.contentsOfDirectory(atPath: statusDir.path))?.filter { name in
+            guard !name.hasPrefix("."),
+                  let d = (try? fm.attributesOfItem(atPath: statusDir.appendingPathComponent(name).path))?[.modificationDate] as? Date
+            else { return false }
+            return now.timeIntervalSince(d) < 600
+        } ?? [])
+        let list = AppHistory.runningSessions(cli: ids)
+        closeInput()
+        bubbleTimer?.cancel()
+        mood.bubble = nil
+        mood.runningSessions = list
+        mood.historyRunning = true
+        mood.pinsOpen = false
+        mood.historyOpen = true
+        mood.card = Card(title: "", detail: "", done: true, target: .code, local: true)   // place réservée
+        placeBubbles()
+    }
+
     func openHistory() {
+        mood.historyRunning = false
         mood.historyKind = mood.target ?? lastTarget ?? .chat
         mood.pinsOpen = false
         if mood.historyKind == .update { mood.historyKind = .chat }

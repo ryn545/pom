@@ -38,6 +38,29 @@ enum AppHistory {
         return Array(list.sorted { $0.at > $1.at }.prefix(limit))
     }
 
+    /// Sessions Code qui travaillent en ce moment, d'après leurs numéros de session (CLI).
+    static func runningSessions(cli ids: Set<String>) -> [PomConversation] {
+        guard !ids.isEmpty else { return [] }
+        let root = support.appendingPathComponent("claude-code-sessions")
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.filter { $0.lastPathComponent.hasPrefix("local_") && $0.pathExtension == "json" } ?? []
+        var list: [PomConversation] = []
+        for f in files {
+            guard let d = try? Data(contentsOf: f),
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let sid = j["sessionId"] as? String else { continue }
+            let mine = [j["cliSessionId"] as? String].compactMap { $0 } + ((j["priorCliSessionIds"] as? [String]) ?? [])
+            guard mine.contains(where: ids.contains) else { continue }
+            let title = (j["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Session sans titre"
+            let at = ((j["lastActivityAt"] as? Double) ?? (j["createdAt"] as? Double) ?? 0) / 1000
+            var c = PomConversation(id: "app-" + sid, kind: "code", session: sid, title: title, at: at, turns: [])
+            c.note = ((j["cwd"] as? String) as NSString?)?.lastPathComponent
+            c.fromApp = true
+            list.append(c)
+        }
+        return list.sorted { $0.at > $1.at }
+    }
+
     /// Discussions du Chat, telles que l'app les a gardées en cache lors de sa dernière ouverture.
     static func chats() -> [PomConversation] {
         let dir = support.appendingPathComponent("IndexedDB/https_claude.ai_0.indexeddb.leveldb")
