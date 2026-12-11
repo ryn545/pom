@@ -1770,8 +1770,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func wakeUp() {
         mood.face = .surprised
         hopOnce()
-        say(mood.skin.wakeLine)
-        setFace(.normal, after: 0.7)
+        // Juste l'air surpris, sans bulle.
+        setFace(.normal, after: 0.9)
     }
 
     // MARK: Choix du personnage (clic droit)
