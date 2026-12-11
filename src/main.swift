@@ -690,18 +690,18 @@ struct Buddy: View {
             Button { mood.target = nil } label: {
                 Image(systemName: mood.target == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.85))
                     .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.primary.opacity(0.07)))
+                    .background(Circle().fill(Color.primary.opacity(0.14)))
             }
             .buttonStyle(HoverGlow())
             .help("Changer entre Code et Chat")
             Button { mood.onHistory?() } label: {
                 Image(systemName: "clock")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.85))
                     .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.primary.opacity(0.07)))
+                    .background(Circle().fill(Color.primary.opacity(0.14)))
             }
             .buttonStyle(HoverGlow())
             .help("Conversations passées")
@@ -725,7 +725,7 @@ struct Buddy: View {
                 }
                 if mood.attachments.count > 3 {
                     Text("+\(mood.attachments.count - 3)")
-                        .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
+                        .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.85))
                 }
             }
             TextField(!mood.attachments.isEmpty ? "Une question dessus ?" : mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft)
@@ -738,9 +738,9 @@ struct Buddy: View {
                 Button { mood.onAttach?() } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.85))
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.primary.opacity(0.07)))
+                        .background(Circle().fill(Color.primary.opacity(0.14)))
                 }
                 .buttonStyle(HoverGlow())
                 .help("Fichiers, photos, dossier, commandes slash, plug-ins")
@@ -749,9 +749,9 @@ struct Buddy: View {
                 Button { mood.lookScreen.toggle() } label: {
                     Image(systemName: mood.lookScreen ? "eye.fill" : "eye")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(mood.lookScreen ? Color(red: 0.85, green: 0.47, blue: 0.34) : .secondary)
+                        .foregroundStyle(mood.lookScreen ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color.primary.opacity(0.85))
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.primary.opacity(mood.lookScreen ? 0.12 : 0.07)))
+                        .background(Circle().fill(Color.primary.opacity(mood.lookScreen ? 0.2 : 0.14)))
                         .animation(.easeInOut(duration: 0.2), value: mood.lookScreen)
                 }
                 .buttonStyle(HoverGlow())
@@ -760,10 +760,10 @@ struct Buddy: View {
             Button { mood.onMic?() } label: {
                 Image(systemName: "waveform")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(mood.listening ? Color(red: 0.85, green: 0.47, blue: 0.34) : .secondary)
+                    .foregroundStyle(mood.listening ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color.primary.opacity(0.85))
                     .symbolEffect(.variableColor.iterative, isActive: mood.listening)
                     .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.primary.opacity(mood.listening ? 0.12 : 0.07)))
+                    .background(Circle().fill(Color.primary.opacity(mood.listening ? 0.2 : 0.14)))
             }
             .buttonStyle(HoverGlow())
             .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
@@ -773,7 +773,7 @@ struct Buddy: View {
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
                     .background(Circle().fill(mood.draft.trimmingCharacters(in: .whitespaces).isEmpty && mood.attachments.isEmpty
-                                              ? Color.gray.opacity(0.5) : Color(red: 0.85, green: 0.47, blue: 0.34)))
+                                              ? Color.gray.opacity(0.75) : Color(red: 0.85, green: 0.47, blue: 0.34)))
             }
             .buttonStyle(HoverGlow())
         }
