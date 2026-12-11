@@ -490,11 +490,7 @@ struct Buddy: View {
             }
             if card.local && card.done {
                 ScrollView(.vertical, showsIndicators: true) {
-                    Text(card.detail)
-                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Color.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    JustifiedText(text: card.detail)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -3327,5 +3323,44 @@ final class PomChat {
                 done(reply, true)
             }
         }
+    }
+}
+
+
+/// Texte justifié et sélectionnable (SwiftUI ne sait pas justifier) : la réponse de Pom.
+struct JustifiedText: NSViewRepresentable {
+    let text: String
+    static let font: NSFont = {
+        let base = NSFont.systemFont(ofSize: 14, weight: .medium)
+        return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 14) } ?? base
+    }()
+
+    private func attributed() -> NSAttributedString {
+        let p = NSMutableParagraphStyle()
+        p.alignment = .justified
+        p.lineSpacing = 1.5
+        p.hyphenationFactor = 0.3
+        return NSAttributedString(string: text, attributes: [.font: Self.font, .foregroundColor: NSColor.labelColor, .paragraphStyle: p])
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = NSTextField(wrappingLabelWithString: "")
+        f.isSelectable = true
+        f.drawsBackground = false
+        f.isBordered = false
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return f
+    }
+
+    func updateNSView(_ f: NSTextField, context: Context) {
+        f.attributedStringValue = attributed()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize? {
+        let w = proposal.width ?? 280
+        let r = attributed().boundingRect(with: NSSize(width: w - 4, height: .greatestFiniteMagnitude),
+                                          options: [.usesLineFragmentOrigin, .usesFontLeading])
+        nsView.preferredMaxLayoutWidth = w
+        return CGSize(width: w, height: ceil(r.height) + 4)
     }
 }
