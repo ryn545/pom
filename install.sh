@@ -48,7 +48,7 @@ cp "$SRC/src/Info.plist" "$build/Contents/Info.plist"
 mkdir -p "$build/Contents/Resources"
 cp -R "$SRC/src/serie" "$build/Contents/Resources/serie"
 (cd "$SRC/src" && xcrun swiftc -O -swift-version 5 \
-  main.swift Timers.swift Selection.swift Characters.swift PixelSprites.swift ChibiCharacters.swift Gallery.swift HandPixel.swift HandSpritesData.swift SerieCharacters.swift AppHistory.swift UsageBar.swift \
+  main.swift Timers.swift Selection.swift Characters.swift PixelSprites.swift ChibiCharacters.swift Gallery.swift HandPixel.swift HandSpritesData.swift SerieCharacters.swift AppHistory.swift \
   -o "$build/Contents/MacOS/Compagnon" 2>"$build.log") || { cat "$build.log"; echo "La construction a échoué."; exit 1; }
 codesign -s - --force -r='designated => identifier "local.compagnon"' "$build" >/dev/null 2>&1
 
