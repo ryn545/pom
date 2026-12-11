@@ -1939,6 +1939,20 @@ final class Dictation {
 // MARK: - « Hey Pom »
 
 /// Écoute en continu, sur le Mac, et prévient quand on dit « Hey Pom » suivi d'une question.
+/// Petit journal de l'écoute (~/.claude/compagnon-chat/ecoute.log), pour comprendre un « il n'a pas répondu ».
+enum WakeLog {
+    static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/compagnon-chat/ecoute.log")
+    static func write(_ line: String) {
+        let f = DateFormatter(); f.dateFormat = "dd/MM HH:mm:ss"
+        let text = f.string(from: Date()) + "  " + line + "\n"
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           (attrs[.size] as? Int ?? 0) > 200_000 { try? FileManager.default.removeItem(at: url) }
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
+        else { try? Data(text.utf8).write(to: url) }
+    }
+}
+
 final class WakeWord {
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -1980,7 +1994,7 @@ final class WakeWord {
     }
 
     private static let wake = try! NSRegularExpression(
-        pattern: "\\b(hey|hé|hé|he|eh|é|et|ok|allô|allo)[ ,]*(pom|pomme|paume|pome|pomm|bom|bomme)\\b[ ,.!?]*",
+        pattern: "\\b(hey|hé|he|eh|é|et|ok|allô|allo|hep|ey|ay|a)[ ,-]*(pom|pomme|pommes|paume|pome|pomm|bom|bomme|paul|pol|pum|pomp|pon)\\b[ ,.!?]*",
         options: [.caseInsensitive])
 
     func start() {
@@ -2000,20 +2014,53 @@ final class WakeWord {
         running = false
         restartWork?.cancel(); silenceWork?.cancel()
         teardown()
+        stopMic()
         if heardWake { onListening?(false) }
         heardWake = false; followUp = false; question = ""
     }
 
+    /// Le micro reste allumé entre deux écoutes : sinon un « Hey Pom » dit pendant la relance se perdait.
+    private let tapLock = NSLock()
+    private var liveRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var tapInstalled = false
+
+    private func setLive(_ r: SFSpeechAudioBufferRecognitionRequest?) {
+        tapLock.lock(); liveRequest = r; tapLock.unlock()
+    }
+
+    private func startMic() -> Bool {
+        if !tapInstalled {
+            let input = engine.inputNode
+            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak self] buffer, _ in
+                guard let self else { return }
+                self.tapLock.lock(); let r = self.liveRequest; self.tapLock.unlock()
+                r?.append(buffer)
+            }
+            tapInstalled = true
+        }
+        if engine.isRunning { return true }
+        engine.prepare()
+        do { try engine.start(); return true } catch {
+            engine.inputNode.removeTap(onBus: 0); tapInstalled = false
+            return false
+        }
+    }
+
+    /// Arrête la reconnaissance en cours (le micro, lui, continue).
     private func teardown() {
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        setLive(nil)
         request?.endAudio(); request = nil
         task?.cancel(); task = nil
     }
 
+    private func stopMic() {
+        if engine.isRunning { engine.stop() }
+        if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+    }
+
     /// `afterWake` : nouvelle écoute lancée juste après « Hey Pom » ; tout ce qu'elle entend est la question.
     private func begin(afterWake: Bool = false) {
-        guard running, let recognizer, recognizer.isAvailable else { scheduleRestart(after: 5); return }
+        guard running, let recognizer, recognizer.isAvailable else { retryLater(); return }
         teardown()
         if !afterWake { heardWake = false; question = "" }
         earlier = afterWake ? question : ""
@@ -2023,28 +2070,36 @@ final class WakeWord {
         req.shouldReportPartialResults = true
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
         request = req
-        let input = engine.inputNode
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-            req.append(buffer)
-        }
-        engine.prepare()
-        do { try engine.start() } catch { scheduleRestart(after: 5); return }
+        guard startMic() else { WakeLog.write("micro indisponible"); retryLater(); return }
+        setLive(req)
         let current = req
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self, self.running, self.request === current else { return }
                 if let result { self.heard(result.bestTranscription.formattedString) }
                 guard error != nil || result?.isFinal == true else { return }
+                if let result, result.isFinal, !self.heardWake { WakeLog.write("entendu : " + result.bestTranscription.formattedString) }
                 if self.heardWake {
                     // La reconnaissance s'arrête à la première pause : on réécoute pour la suite de la question.
                     self.begin(afterWake: true)
                 } else {
-                    self.scheduleRestart(after: 0.3)
+                    self.scheduleRestart(after: 0.05)
                 }
             }
         }
         // Une reconnaissance dure au plus une minute : on repart à neuf avant.
         if !afterWake { scheduleRestart(after: 50) }
+    }
+
+    /// Micro ou reconnaissance indisponible : on réessaie dans 3 s, même au milieu d'une question.
+    private func retryLater() {
+        restartWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.running else { return }
+            self.begin(afterWake: self.heardWake)
+        }
+        restartWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
     }
 
     private func scheduleRestart(after delay: Double) {
@@ -2076,6 +2131,7 @@ final class WakeWord {
                 followUp = false
                 restartWork?.cancel()
                 onListening?(true)
+                WakeLog.write("« Hey Pom » entendu : " + text)
                 onWake?()
             }
             wakeWords = ns.substring(to: last.range.location + last.range.length).split(separator: " ").count
@@ -2104,6 +2160,7 @@ final class WakeWord {
         question = ""; earlier = ""
         teardown()
         onListening?(false)
+        WakeLog.write((wasFollowUp ? "relance" : "question") + " : « " + q + " »")
         if !(wasFollowUp && q.trimmingCharacters(in: .whitespaces).isEmpty) { onQuestion?(q) }
         if running { scheduleRestart(after: 0.5) }
     }
@@ -2324,14 +2381,25 @@ final class PomChat {
                 inp.fileHandleForWriting.write(input)
                 try? inp.fileHandleForWriting.close()
             }
+            // Claude bloqué (recherche web qui traîne…) : on abandonne au bout de 2 minutes.
+            var timedOut = false
+            let watchdog = DispatchWorkItem { if p.isRunning { timedOut = true; p.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: watchdog)
             let data = out.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
+            watchdog.cancel()
+            if timedOut {
+                WakeLog.write("Claude n'a pas répondu en 2 min")
+                DispatchQueue.main.async { done("Je n'ai pas eu de réponse à temps, redemande-moi.", false) }
+                return
+            }
             // Une ligne JSON par évènement ; la dernière de type « result » porte la réponse.
             let json = String(decoding: data, as: UTF8.self).split(separator: "\n").reversed()
                 .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
                 .first { $0["type"] as? String == "result" }
             DispatchQueue.main.async {
                 guard let json, let result = json["result"] as? String else {
+                    WakeLog.write("réponse illisible de Claude (code \(p.terminationStatus))")
                     done("Je n'arrive pas à joindre Claude.", false); return
                 }
                 if json["is_error"] as? Bool == true {
