@@ -79,6 +79,8 @@ final class Mood: ObservableObject {
     @Published var lookScreen = false
     /// Pom t'écoute après « Hey Pom » : une lumière douce s'allume derrière lui.
     @Published var glowing = false
+    /// Volume du micro pendant l'écoute (0 à 1), pour la barre « J'écoute ».
+    @Published var micLevel: CGFloat = 0
     var onMic: (() -> Void)?
     var onQuickMic: (() -> Void)?
     @Published var card: Card? { didSet { if card == nil { cardExpanded = false } } }
@@ -256,6 +258,14 @@ struct Buddy: View {
                     .transition(.scale(scale: 0.6, anchor: mood.speechBelow ? .top : .bottom).combined(with: .opacity))
                     .position(x: Layout.bodyCenter.x + mood.speechShift,
                               y: mood.speechBelow ? Layout.belowY(mood.skin) : Layout.aboveY(mood.skin))
+            }
+
+            if mood.glowing {
+                ListenBar(level: mood.micLevel)
+                    .position(x: Layout.bodyCenter.x + mood.speechShift,
+                              y: Layout.aboveY(mood.skin) - (mood.bubble != nil && !mood.speechBelow ? 36 : 0))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
             }
 
             if mood.glowing {
@@ -566,6 +576,37 @@ struct Buddy: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: mood.hovered)
             .id(mood.skin.rawValue + mood.style.rawValue)
             .transition(.scale(scale: 0.6).combined(with: .opacity))
+    }
+}
+
+/// Petite barre au-dessus de Pom : elle montre qu'il écoute, et bouge avec la voix.
+struct ListenBar: View {
+    let level: CGFloat
+    private let weights: [CGFloat] = [0.55, 0.85, 1, 0.75, 0.5]
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text("J'écoute")
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .foregroundStyle(.primary)
+            HStack(spacing: 2.5) {
+                ForEach(weights.indices, id: \.self) { i in
+                    Capsule()
+                        .fill(Color.primary.opacity(0.7))
+                        .frame(width: 2.5, height: 3 + 11 * min(1, level * weights[i]))
+                }
+            }
+            .frame(height: 14)
+            .animation(.easeOut(duration: 0.12), value: level)
+        }
+        .padding(.horizontal, 11).padding(.vertical, 6)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .fixedSize()
     }
 }
 
@@ -1556,6 +1597,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.say("Oui ? Je t'écoute…", for: 6)
         }
         wakeWord.onListening = { [weak self] on in self?.mood.glowing = on }
+        wakeWord.onLevel = { [weak self] l in self?.mood.micLevel = l }
         wakeWord.onPartial = { [weak self] text in
             guard let self, !text.isEmpty else { return }
             self.say(text, for: 6)
@@ -1970,6 +2012,10 @@ final class WakeWord {
     var onQuestion: ((String) -> Void)?
     /// Pom écoute une question (après « Hey Pom » ou pour une relance) : vrai au début, faux à la fin.
     var onListening: ((Bool) -> Void)?
+    /// Volume du micro (0 à 1), une dizaine de fois par seconde pendant l'écoute d'une question.
+    var onLevel: ((CGFloat) -> Void)?
+    private var levelOn = false
+    private var lastLevelAt = Date.distantPast
     /// Écoute de relance, sans « Hey Pom » : si personne ne parle, Pom se tait simplement.
     private var followUp = false
 
@@ -1980,7 +2026,7 @@ final class WakeWord {
         heardWake = true
         followUp = true
         question = ""
-        onListening?(true)
+        listening(true)
         begin(afterWake: true)
         armSilence()
     }
@@ -2015,7 +2061,7 @@ final class WakeWord {
         restartWork?.cancel(); silenceWork?.cancel()
         teardown()
         stopMic()
-        if heardWake { onListening?(false) }
+        if heardWake { listening(false) }
         heardWake = false; followUp = false; question = ""
     }
 
@@ -2023,6 +2069,12 @@ final class WakeWord {
     private let tapLock = NSLock()
     private var liveRequest: SFSpeechAudioBufferRecognitionRequest?
     private var tapInstalled = false
+
+    private func listening(_ on: Bool) {
+        tapLock.lock(); levelOn = on; tapLock.unlock()
+        if !on { onLevel?(0) }
+        onListening?(on)
+    }
 
     private func setLive(_ r: SFSpeechAudioBufferRecognitionRequest?) {
         tapLock.lock(); liveRequest = r; tapLock.unlock()
@@ -2033,8 +2085,16 @@ final class WakeWord {
             let input = engine.inputNode
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak self] buffer, _ in
                 guard let self else { return }
-                self.tapLock.lock(); let r = self.liveRequest; self.tapLock.unlock()
+                self.tapLock.lock(); let r = self.liveRequest; let on = self.levelOn; self.tapLock.unlock()
                 r?.append(buffer)
+                if on, let ch = buffer.floatChannelData?[0], buffer.frameLength > 0, Date().timeIntervalSince(self.lastLevelAt) > 0.08 {
+                    self.lastLevelAt = Date()
+                    var sum: Float = 0
+                    for i in 0..<Int(buffer.frameLength) { sum += ch[i] * ch[i] }
+                    let rms = sqrt(sum / Float(buffer.frameLength))
+                    let level = CGFloat(min(1, max(0, (20 * log10(max(rms, 1e-6)) + 55) / 40)))
+                    DispatchQueue.main.async { self.onLevel?(level) }
+                }
             }
             tapInstalled = true
         }
@@ -2130,7 +2190,7 @@ final class WakeWord {
                 heardWake = true
                 followUp = false
                 restartWork?.cancel()
-                onListening?(true)
+                listening(true)
                 WakeLog.write("« Hey Pom » entendu : " + text)
                 onWake?()
             }
@@ -2159,7 +2219,7 @@ final class WakeWord {
         heardWake = false; followUp = false
         question = ""; earlier = ""
         teardown()
-        onListening?(false)
+        listening(false)
         WakeLog.write((wasFollowUp ? "relance" : "question") + " : « " + q + " »")
         if !(wasFollowUp && q.trimmingCharacters(in: .whitespaces).isEmpty) { onQuestion?(q) }
         if running { scheduleRestart(after: 0.5) }
