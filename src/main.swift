@@ -100,6 +100,12 @@ final class Mood: ObservableObject {
     @Published var micLevel: CGFloat = 0
     /// Croix de la barre « J'écoute » : arrête l'écoute sans rien envoyer.
     var onCancelListen: (() -> Void)?
+    /// Minuteur, chrono ou pomodoro affiché au-dessus de Pom (Timers.swift).
+    @Published var timer: PomTimerState?
+    @Published var timerShift: CGFloat = 0
+    var onTimerToggle: (() -> Void)?
+    var onTimerSkip: (() -> Void)?
+    var onTimerClose: (() -> Void)?
     /// Photos et vidéos jointes à la prochaine question.
     @Published var attachments: [Attachment] = []
     var onAttach: (() -> Void)?
@@ -219,6 +225,11 @@ enum Layout {
     /// Hauteur de la barre « J'écoute » : au-dessus de la bulle quand il y en a une.
     @MainActor static func listenY(_ m: Mood) -> CGFloat { aboveY(m.skin) - (m.bubble != nil && !m.speechBelow ? 36 : 0) }
     static let listenSize = CGSize(width: 170, height: 30)
+    /// Hauteur du minuteur : juste au-dessus de Pom, et au-dessus de la bulle et de la barre « J'écoute » quand elles sont là.
+    @MainActor static func timerY(_ m: Mood) -> CGFloat {
+        aboveY(m.skin) - (m.bubble != nil && !m.speechBelow ? 36 : 0) - (m.glowing ? 36 : 0)
+    }
+    static let timerHeight: CGFloat = 30
     static func aboveY(_ s: Skin) -> CGFloat { bodyCenter.y - s.hit.height / 2 - s.topExtra - 33 }
     static func belowY(_ s: Skin) -> CGFloat { bodyCenter.y + s.hit.height / 2 + 43 }
     /// Reflet de `Mood.pomScale`, lu par `Skin.hit` et les calculs de place.
@@ -305,6 +316,13 @@ struct Buddy: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if let t = mood.timer {
+                TimerBar(state: t, onToggle: { mood.onTimerToggle?() }, onSkip: { mood.onTimerSkip?() },
+                         onClose: { mood.onTimerClose?() })
+                    .position(x: Layout.bodyCenter.x + mood.timerShift, y: Layout.timerY(mood))
+                    .transition(.scale(scale: 0.7, anchor: .bottom).combined(with: .opacity))
+            }
+
             if mood.glowing {
                 WakeGlow(size: max(mood.skin.hit.width, mood.skin.hit.height) * 2.1)
                     .position(Layout.bodyCenter)
@@ -341,6 +359,8 @@ struct Buddy: View {
         .animation(.spring(response: 0.4, dampingFraction: 0.7), value: mood.skin)
         .animation(.spring(response: 0.4, dampingFraction: 0.7), value: mood.pomScale)
         .animation(.easeInOut(duration: 0.45), value: mood.glowing)
+        .animation(.spring(response: 0.38, dampingFraction: 0.8), value: mood.timer == nil)
+        .animation(.easeInOut(duration: 0.3), value: mood.bubble == nil)
         .onChange(of: mood.inputOpen) { _, open in
             if open, mood.target != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { focused = true } }
         }
@@ -1475,7 +1495,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         dotsView.active = dotsShown
         let overDots = dotsShown && dotsRect.offsetBy(dx: f.minX, dy: f.minY).contains(m)
         let overListen = mood.glowing && listenRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
-        if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard || overListen || overDots) }
+        let overTimer = mood.timer != nil && timerRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+        if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard || overListen || overTimer || overDots) }
 
         if m != lastMouse {
             lastMouse = m
@@ -1516,6 +1537,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let s = Layout.listenSize
         let cy = Layout.size.height - Layout.listenY(mood)
         return NSRect(x: Layout.bodyCenter.x + mood.speechShift - s.width / 2, y: cy - s.height / 2, width: s.width, height: s.height)
+    }
+
+    /// Rectangle du minuteur dans la fenêtre (coordonnées AppKit).
+    func timerRect() -> NSRect {
+        let w = mood.timer.map(TimerBar.width) ?? 0, h = Layout.timerHeight
+        let cy = Layout.size.height - Layout.timerY(mood)
+        return NSRect(x: Layout.bodyCenter.x + mood.timerShift - w / 2, y: cy - h / 2, width: w, height: h)
     }
 
     /// Rectangle de la carte dans la fenêtre (coordonnées AppKit).
@@ -1566,6 +1594,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let sShift = shift(halfWidth: w / 2)
             if below != mood.speechBelow { mood.speechBelow = below }
             if sShift != mood.speechShift { mood.speechShift = sShift }
+        }
+
+        // Minuteur : décalé pour rester dans l'écran.
+        if let t = mood.timer {
+            let tShift = shift(halfWidth: TimerBar.width(t) / 2)
+            if tShift != mood.timerShift { mood.timerShift = tShift }
         }
     }
 
@@ -2213,6 +2247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if heyPomOn { wakeWord.start() }
         LiveContext.shared.requestAccess()
+        setupTimers()
     }
 
     @objc func toggleHeyPom() {
@@ -2228,6 +2263,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     let pomChat = PomChat()
+    lazy var timers = PomTimers(mood: mood)
+
+    /// Minuteur, chrono, pomodoro : Claude les lance par des balises, la barre les pilote.
+    func setupTimers() {
+        timers.onAnnounce = { [weak self] text in
+            guard let self else { return }
+            self.mood.face = .happy
+            self.hopOnce()
+            self.say(text, for: 5)
+            self.setFace(.normal, after: 2)
+        }
+        mood.onTimerToggle = { [weak self] in self?.timers.toggle() }
+        mood.onTimerSkip = { [weak self] in self?.timers.run(.skip) }
+        mood.onTimerClose = { [weak self] in self?.timers.stop() }
+        pomChat.onTimers = { [weak self] commands in self?.timers.run(commands) }
+    }
     var pomThinking = false
     /// Dernière demande envoyée à Code par Pom : seule celle-ci s'affiche dans la carte.
     var pomCodePrompt: String?
@@ -3077,6 +3128,8 @@ final class PomChat {
     var currentSession: String? { sessionID }
 
     func reset() { sessionID = nil; lastAt = nil; history = []; conversationID = nil }
+    /// Minuteurs demandés dans la réponse (balises [[minuteur: …]], [[pomodoro: …]]…).
+    var onTimers: (([PomTimers.Command]) -> Void)?
 
     /// Reprend une conversation de l'historique : la prochaine question la continue.
     func resume(_ c: PomConversation) {
@@ -3106,7 +3159,7 @@ final class PomChat {
                     "--add-dir", FileManager.default.homeDirectoryForCurrentUser.path,
                     "--strict-mcp-config",
                     "--setting-sources", "project",
-                    "--append-system-prompt", system + LiveContext.shared.prompt() + PomMemory.shared.prompt]
+                    "--append-system-prompt", system + LiveContext.shared.prompt() + PomMemory.shared.prompt + PomTimers.prompt]
         args += PomExtras.args()
         for d in dirs { args += ["--add-dir", d] }
         if let id = sessionID, let at = lastAt, Date().timeIntervalSince(at) < 30 * 60 { args += ["--resume", id] }
@@ -3158,7 +3211,8 @@ final class PomChat {
                 }
                 self.sessionID = json["session_id"] as? String ?? self.sessionID
                 self.lastAt = Date()
-                let reply = PomMemory.shared.absorb(result)
+                let (reply, timerCommands) = PomTimers.extract(PomMemory.shared.absorb(result))
+                if !timerCommands.isEmpty { MainActor.assumeIsolated { self.onTimers?(timerCommands) } }
                 self.history.append((question, reply))
                 if self.conversationID == nil { self.conversationID = UUID().uuidString }
                 done(reply, true)

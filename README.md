@@ -9,6 +9,7 @@ Ce qu'il sait faire :
 - **Discuter avec toi** (Ctrl + I) ou **envoyer une demande à Claude Code** (Ctrl + U), en tapant ou à la voix avec la dictée.
 - **Regarder ton écran** pour répondre à une question sur ce que tu vois (Ctrl + Option + I).
 - **Retoucher le texte sélectionné**, partout sur le Mac : une petite bulle apparaît au-dessus de la sélection pour le corriger, le reformuler ou l'expliquer.
+- **Lancer un minuteur, un chrono ou un pomodoro** : demande-le-lui (« lance un minuteur de 10 min », « un pomodoro de 50 min avec 10 min de pause »), il s'affiche juste au-dessus de lui ; le pomodoro alterne tout seul travail et pause, avec un son et un petit mot à chaque changement.
 - **Garder l'historique** de vos conversations, ouvert par le bouton horloge de sa bulle.
 - **Se souvenir de toi** : ton prénom, tes goûts, tes projets… Pom les retient d'une conversation à l'autre (fichier `~/.claude/compagnon-chat/memoire.md`). Dis-lui « oublie ça » pour qu'il l'efface ; clic droit sur Pom › « Ce que Pom sait de toi » pour lire ou corriger sa mémoire, ou l'effacer.
 - **Changer de tête** : plusieurs personnages, styles et couleurs (clic droit sur Pom).
