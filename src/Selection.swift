@@ -125,6 +125,13 @@ final class SelectionPanel: NSPanel {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.contentView = host
+        // Si le contenu fait grandir la fenêtre, on la garde entière dans l'écran.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.panel.isVisible else { return }
+                self.fitOnScreen(keepTop: self.panel.frame.maxY, left: self.panel.frame.minX)
+            }
+        }
         model.onExpand = { [weak self] in self?.expand() }
         model.onClose = { [weak self] in self?.hide() }
         model.onAction = { [weak self] in self?.run($0) }
@@ -344,7 +351,7 @@ final class SelectionPanel: NSPanel {
         model.busy = nil
         let size = host.fittingSize
         var origin = NSPoint(x: p.x - size.width / 2, y: p.y + 6)   // centrée au-dessus de la sélection
-        if let v = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) })?.visibleFrame {
+        if let v = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) })?.visibleFrame.insetBy(dx: 8, dy: 8) {
             origin.x = min(max(origin.x, v.minX), v.maxX - size.width)
             origin.y = min(max(origin.y, v.minY), v.maxY - size.height)
         }
@@ -356,15 +363,27 @@ final class SelectionPanel: NSPanel {
 
     func expand() {
         model.expanded = true
-        let top = panel.frame.maxY, left = panel.frame.minX
+        host.layoutSubtreeIfNeeded()
+        fitOnScreen(keepTop: panel.frame.maxY, left: panel.frame.minX)
+        panel.makeKeyAndOrderFront(nil)
+        // SwiftUI peut finir sa mise en page un instant plus tard : on remesure et on recale.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.host.layoutSubtreeIfNeeded()
+            self.fitOnScreen(keepTop: self.panel.frame.maxY, left: self.panel.frame.minX)
+        }
+    }
+
+    /// Taille réelle du contenu, puis cadre recalé pour rester entier dans l'écran (marge de 8 pt).
+    func fitOnScreen(keepTop top: CGFloat, left: CGFloat) {
         let size = host.fittingSize
         var frame = NSRect(x: left, y: top - size.height, width: size.width, height: size.height)
-        if let v = panel.screen?.visibleFrame {
+        let screen = NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) }) ?? panel.screen ?? NSScreen.main
+        if let v = screen?.visibleFrame.insetBy(dx: 8, dy: 8) {
             frame.origin.x = min(max(frame.minX, v.minX), v.maxX - size.width)
-            frame.origin.y = max(frame.minY, v.minY)
+            frame.origin.y = min(max(frame.minY, v.minY), v.maxY - size.height)
         }
-        panel.setFrame(frame, display: true, animate: false)
-        panel.makeKeyAndOrderFront(nil)
+        if frame != panel.frame { panel.setFrame(frame, display: true, animate: false) }
     }
 
     func hide() {
