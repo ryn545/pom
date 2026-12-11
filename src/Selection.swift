@@ -197,7 +197,7 @@ final class SelectionPanel: NSPanel {
             guard let self, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
             self.element = el; self.text = text; self.pid = pid
-            let at = el.flatMap { self.selectionPoint($0) } ?? self.caretPoint(pid: pid) ?? NSEvent.mouseLocation
+            let at = self.selectionPoint(el ?? self.focused(pid: pid)) ?? self.caretPoint(pid: pid) ?? NSEvent.mouseLocation
             self.show(at: at)
         }
     }
@@ -216,7 +216,8 @@ final class SelectionPanel: NSPanel {
     }
 
     /// Milieu du haut de la sélection, en coordonnées de l'écran (origine en bas à gauche).
-    func selectionPoint(_ el: AXUIElement) -> NSPoint? {
+    func selectionPoint(_ el: AXUIElement?) -> NSPoint? {
+        guard let el else { return nil }
         var r: CFTypeRef?, b: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &r) == .success, let r,
               AXUIElementCopyParameterizedAttributeValue(el, kAXBoundsForRangeParameterizedAttribute as CFString, r, &b) == .success,
@@ -246,7 +247,10 @@ final class SelectionPanel: NSPanel {
                 guard let self, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                 self.element = el; self.text = text; self.pid = pid
-                self.show(at: el.flatMap { self.selectionPoint($0) } ?? p)
+                // Toujours au-dessus de la sélection, au milieu : bornes données par l'app, sinon le haut du glisser.
+                let top = max(self.downAt.y, p.y) + 20
+                let fallback = NSPoint(x: dragged ? (self.downAt.x + p.x) / 2 : p.x, y: top)
+                self.show(at: self.selectionPoint(el ?? self.focused(pid: pid)) ?? fallback)
             }
         }
     }
