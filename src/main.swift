@@ -1147,7 +1147,7 @@ final class TouchView: NSView {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// L'icône de la barre des menus : la silhouette de Pom (corps arrondi, bras, pattes),
-    /// yeux et sourire découpés. En gabarit, elle suit le clair et le sombre.
+    /// yeux et bouche neutre découpés. En gabarit, elle suit le clair et le sombre.
     static func pomMenuIcon() -> NSImage {
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             NSColor.black.setFill()
@@ -1166,13 +1166,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSGraphicsContext.current?.compositingOperation = .destinationOut
             NSBezierPath(roundedRect: NSRect(x: 6.1, y: 5.4, width: 1.6, height: 2.6), xRadius: 0.8, yRadius: 0.8).fill()
             NSBezierPath(roundedRect: NSRect(x: 10.3, y: 5.4, width: 1.6, height: 2.6), xRadius: 0.8, yRadius: 0.8).fill()
-            let smile = NSBezierPath()
-            smile.move(to: NSPoint(x: 7.4, y: 9.6))
-            smile.curve(to: NSPoint(x: 10.6, y: 9.6), controlPoint1: NSPoint(x: 8.2, y: 11.1), controlPoint2: NSPoint(x: 9.8, y: 11.1))
-            smile.lineWidth = 1.2
-            smile.lineCapStyle = .round
-            NSColor.black.setStroke()
-            smile.stroke()
+            // Bouche neutre : un petit trait plat, comme Pom au repos.
+            NSBezierPath(roundedRect: NSRect(x: 7.7, y: 9.3, width: 2.6, height: 1.1), xRadius: 0.55, yRadius: 0.55).fill()
             return true
         }
         img.isTemplate = true
