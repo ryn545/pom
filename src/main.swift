@@ -42,6 +42,8 @@ struct PomConversation: Codable, Identifiable, Equatable {
     var fromApp: Bool?
     /// Épinglée : en haut de l'historique (étoile de l'app Claude, ou épinglée dans Pom).
     var pinned: Bool?
+    /// Toutes les sessions Claude de la discussion (pour tout effacer si on la supprime).
+    var sessions: [String]?
 }
 
 /// L'historique des conversations, enregistré sur le disque.
@@ -62,6 +64,7 @@ final class PomHistory {
         if conv.turns.last?.q == question && conv.turns.last?.a == answer { return }
         conv.turns.append(.init(q: question, a: answer))
         conv.session = session ?? conv.session
+        if let session, !(conv.sessions ?? []).contains(session) { conv.sessions = (conv.sessions ?? []) + [session] }
         conv.at = Date().timeIntervalSince1970
         items.removeAll { $0.id == id }
         items.insert(conv, at: 0)
@@ -75,6 +78,12 @@ final class PomHistory {
     func setTitle(_ id: String, _ title: String) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         items[i].title = title
+        save()
+    }
+
+    /// Retire ces conversations de l'historique.
+    func remove(_ ids: Set<String>) {
+        items.removeAll { ids.contains($0.id) }
         save()
     }
 
@@ -158,6 +167,12 @@ final class Mood: ObservableObject {
     var onHistory: (() -> Void)?
     var onCloseHistory: (() -> Void)?
     var onPickConversation: ((PomConversation) -> Void)?
+    /// Sélection de discussions à effacer dans l'historique de Pom.
+    @Published var selecting = false
+    @Published var selected: Set<String> = []
+    /// Discussions à effacer, en attente de confirmation.
+    @Published var confirmErase: [String]?
+    var onErase: (([String]) -> Void)?
     @Published var inputOpen = false
     /// Où envoyer la demande : nil tant qu'on n'a pas choisi entre Code et Chat.
     @Published var target: Target?
@@ -204,6 +219,8 @@ struct Arc: Shape {
 /// Une ligne de l'historique : icône Chat/Code, titre, dernière réponse et date.
 struct HistoryRow: View {
     let conv: PomConversation
+    var selecting = false
+    var selected = false
     let action: () -> Void
     @State private var hover = false
     private static let dates: RelativeDateTimeFormatter = {
@@ -213,10 +230,17 @@ struct HistoryRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: conv.kind == "code" ? "chevron.left.forwardslash.chevron.right" : "bubble.left.fill")
-                    .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.primary.opacity(0.06)))
+                if selecting {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.6))
+                        .frame(width: 20, height: 20)
+                } else {
+                    Image(systemName: conv.kind == "code" ? "chevron.left.forwardslash.chevron.right" : "bubble.left.fill")
+                        .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.primary.opacity(0.06)))
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(conv.title).font(.system(size: 12, weight: .semibold, design: .rounded)).lineLimit(1)
                     Text(conv.turns.last?.a.replacingOccurrences(of: "\n", with: " ") ?? conv.note ?? "")
@@ -233,7 +257,8 @@ struct HistoryRow: View {
         }
         .buttonStyle(HoverGlow())
         .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
-        .help(conv.fromApp == true ? (conv.kind == "code" ? "Ouvrir cette session dans Claude Code" : "Ouvrir cette discussion dans Claude")
+        .help(selecting ? (selected ? "Ne pas effacer" : "Choisir pour effacer")
+              : conv.fromApp == true ? (conv.kind == "code" ? "Ouvrir cette session dans Claude Code" : "Ouvrir cette discussion dans Claude")
               : conv.kind == "code" ? "Revoir cette demande à Code" : "Reprendre cette conversation avec Pom")
     }
 }
@@ -658,6 +683,17 @@ struct Buddy: View {
                     .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
                     Spacer(minLength: 4)
                 }
+                if !mood.historyRunning && !mood.historyFromApp && !mood.conversations.isEmpty {
+                    if mood.selecting {
+                        Button("OK") { withAnimation(.easeOut(duration: 0.2)) { mood.selecting = false; mood.selected = [] } }
+                            .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color.accentColor).help("Terminer la sélection")
+                    } else {
+                        smallIcon("checkmark.circle", help: "Choisir des discussions à effacer") {
+                            withAnimation(.easeOut(duration: 0.2)) { mood.selecting = true; mood.selected = [] }
+                        }
+                    }
+                }
                 smallIcon("xmark", help: "Fermer") { mood.onCloseHistory?() }
             }
             .padding(.horizontal, 12).padding(.top, 9)
@@ -692,21 +728,91 @@ struct Buddy: View {
                     }
                     .padding(.horizontal, 5).padding(.bottom, 6)
                 }
+                if mood.selecting && !mood.historyFromApp && !mood.historyRunning { selectionBar(list) }
             }
         }
         .frame(width: Layout.cardSize(mood.card).width, height: Layout.cardSize(mood.card).height)
+        .overlay { if let ids = mood.confirmErase { eraseConfirm(ids) } }
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
     }
 
     private func row(_ c: PomConversation) -> some View {
-        HistoryRow(conv: c) { mood.onPickConversation?(c) }
-            .contextMenu {
-                if c.fromApp != true {
-                    Button(c.pinned == true ? "Désépingler" : "Épingler") { mood.onTogglePin?(c) }
-                }
+        let picking = mood.selecting && c.fromApp != true
+        return HistoryRow(conv: c, selecting: picking, selected: mood.selected.contains(c.id)) {
+            if picking {
+                if mood.selected.contains(c.id) { mood.selected.remove(c.id) } else { mood.selected.insert(c.id) }
+            } else { mood.onPickConversation?(c) }
+        }
+        .contextMenu {
+            if c.fromApp != true {
+                Button(c.pinned == true ? "Désépingler" : "Épingler") { mood.onTogglePin?(c) }
+                Divider()
+                Button("Effacer cette discussion…", role: .destructive) { mood.confirmErase = [c.id] }
             }
+        }
+    }
+
+    /// Barre du bas en mode sélection : tout choisir, et effacer.
+    private func selectionBar(_ list: [PomConversation]) -> some View {
+        let ids = Set(list.map(\.id))
+        let all = !ids.isEmpty && ids.isSubset(of: mood.selected)
+        let n = mood.selected.count
+        return HStack(spacing: 8) {
+            Button(all ? "Tout désélectionner" : "Tout sélectionner") {
+                if all { mood.selected.subtract(ids) } else { mood.selected.formUnion(ids) }
+            }
+            .buttonStyle(.plain).font(.system(size: 11.5, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button { mood.confirmErase = Array(mood.selected) } label: {
+                Label(n == 0 ? "Effacer" : "Effacer (\(n))", systemImage: "trash")
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(n == 0 ? Color.secondary : Color.red)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill((n == 0 ? Color.primary : Color.red).opacity(0.1)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain).disabled(n == 0)
+            .help("Effacer les discussions choisies")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    /// Demande de confirmation avant d'effacer pour de bon.
+    private func eraseConfirm(_ ids: [String]) -> some View {
+        let n = ids.count
+        return ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial)
+            VStack(spacing: 9) {
+                Image(systemName: "trash").font(.system(size: 19, weight: .semibold)).foregroundStyle(.red)
+                    .frame(width: 40, height: 40).background(Circle().fill(Color.red.opacity(0.1)))
+                Text(n == 1 ? "Effacer cette discussion ?" : "Effacer \(n) discussions ?")
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                Text(n == 1 ? "Pom l'oubliera pour de bon, avec tout ce qu'il en avait retenu. Impossible de revenir en arrière."
+                     : "Pom les oubliera pour de bon, avec tout ce qu'il en avait retenu. Impossible de revenir en arrière.")
+                    .font(.system(size: 11.5, design: .rounded)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button { withAnimation(.easeOut(duration: 0.15)) { mood.confirmErase = nil } } label: {
+                        Text("Annuler").font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .frame(maxWidth: .infinity).padding(.vertical, 7)
+                            .background(Capsule().fill(Color.primary.opacity(0.08))).contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Button { mood.onErase?(ids) } label: {
+                        Text("Effacer").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+                            .frame(maxWidth: .infinity).padding(.vertical, 7)
+                            .background(Capsule().fill(Color.red)).contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 3)
+            }
+            .padding(.horizontal, 22)
+        }
+        .transition(.opacity)
     }
 
     /// En-tête repliable des conversations épinglées.
@@ -1472,6 +1578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.mood.conversations = self.pomHistory.items
             if self.chatCard?.convID == c.id { self.chatCard?.pinned = self.pomHistory.item(c.id)?.pinned == true; self.refreshCard() }
         }
+        mood.onErase = { [weak self] ids in self?.eraseConversations(ids) }
         mood.onPinCard = { [weak self] in
             guard let self, let id = self.chatCard?.convID else { return }
             self.pomHistory.togglePin(id)
@@ -2607,6 +2714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bubbleTimer?.cancel()
         mood.bubble = nil
         mood.conversations = pomHistory.items
+        mood.selecting = false; mood.selected = []; mood.confirmErase = nil
         mood.historyOpen = true
         mood.card = Card(title: "", detail: "", done: true, target: .chat, local: true)   // place réservée
         placeBubbles()
@@ -2630,6 +2738,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.historyOpen = false
         mood.card = nil
         refreshCard()
+    }
+
+    /// Efface ces discussions avec Pom pour de bon (historique, souvenirs, transcriptions de Claude).
+    func eraseConversations(_ ids: [String]) {
+        let set = Set(ids)
+        let gone = pomHistory.items.filter { set.contains($0.id) }
+        let kept = pomHistory.items.filter { !set.contains($0.id) }
+        if let cur = pomChat.conversationID, set.contains(cur) { pomChat.reset() }
+        if let id = chatCard?.convID, set.contains(id) { chatCard = nil }
+        pomHistory.remove(set)
+        mood.conversations = pomHistory.items
+        mood.selected.subtract(set)
+        if mood.conversations.isEmpty { mood.selecting = false }
+        withAnimation(.easeOut(duration: 0.15)) { mood.confirmErase = nil }
+        let done = PomForget.erase(gone, keeping: kept)
+        WakeLog.write("effacé : \(gone.count) discussion(s), \(done.transcripts) transcription(s), \(done.facts) souvenir(s)")
     }
 
     func pickConversation(_ c: PomConversation) {
@@ -3345,20 +3469,55 @@ final class PomMemory {
     private let header = "# Ce que Pom sait de toi\n\nUne ligne par souvenir. Tu peux en corriger ou en supprimer, Pom relit ce fichier à chaque question.\n\n"
     private let limit = 80
 
-    var facts: [String] {
+    /// Un souvenir et les discussions avec Pom d'où il vient (vide pour un souvenir écrit à la main).
+    struct Fact { var text: String; var sources: [String] }
+    private static let tag = try! NSRegularExpression(pattern: #"\s*<!--\s*pom:([^>]*?)\s*-->\s*$"#)
+
+    var entries: [Fact] {
         guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap { line in
-            let t = line.trimmingCharacters(in: .whitespaces)
+            var t = line.trimmingCharacters(in: .whitespaces)
             guard t.hasPrefix("- ") else { return nil }
-            let f = t.dropFirst(2).trimmingCharacters(in: .whitespaces)
-            return f.isEmpty ? nil : f
+            t = String(t.dropFirst(2))
+            var sources: [String] = []
+            let ns = t as NSString
+            if let m = Self.tag.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)) {
+                sources = ns.substring(with: m.range(at: 1)).split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                t = ns.replacingCharacters(in: m.range, with: "")
+            }
+            let f = t.trimmingCharacters(in: .whitespaces)
+            return f.isEmpty ? nil : Fact(text: f, sources: sources)
         }
     }
+    var facts: [String] { entries.map(\.text) }
 
-    private func save(_ list: [String]) {
+    private func save(_ list: [Fact]) {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let body = header + list.map { "- " + $0 }.joined(separator: "\n") + (list.isEmpty ? "" : "\n")
+        let lines = list.map { "- " + $0.text + ($0.sources.isEmpty ? "" : " <!-- pom:" + $0.sources.joined(separator: ",") + " -->") }
+        let body = header + lines.joined(separator: "\n") + (list.isEmpty ? "" : "\n")
         try? body.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    /// Oublie ce qui vient des discussions effacées : un souvenir n'est gardé que s'il vient aussi d'une autre discussion.
+    /// `said` : les souvenirs notés dans ces discussions ([[retenir: …]] lus dans leurs transcriptions),
+    /// pour les souvenirs plus anciens qui ne disent pas d'où ils viennent.
+    @discardableResult
+    func forget(conversations ids: Set<String>, said: Set<String>, keptSaid: Set<String>) -> Int {
+        let before = entries
+        var list: [Fact] = []
+        for var f in before {
+            if f.sources.isEmpty {
+                let low = f.text.lowercased()
+                if said.contains(low) && !keptSaid.contains(low) { continue }
+            } else {
+                f.sources.removeAll { ids.contains($0) }
+                if f.sources.isEmpty { continue }
+            }
+            list.append(f)
+        }
+        if list.count != before.count || zip(list, before).contains(where: { $0.sources != $1.sources }) { save(list) }
+        return before.count - list.count
     }
 
     /// Crée le fichier vide s'il n'existe pas (pour l'ouvrir depuis le menu).
@@ -3378,22 +3537,26 @@ final class PomMemory {
     }
 
     /// Applique les balises [[retenir: …]] et [[oublier: …]] de la réponse et rend le texte sans elles.
-    func absorb(_ answer: String) -> String {
+    func absorb(_ answer: String, from source: String? = nil) -> String {
         guard let re = try? NSRegularExpression(pattern: #"\[\[\s*(retenir|oublier)\s*:\s*(.+?)\s*\]\]"#,
                                                 options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return answer }
         let ns = answer as NSString
         let matches = re.matches(in: answer, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return answer }
-        var list = facts
+        var list = entries
         for m in matches {
             let verb = ns.substring(with: m.range(at: 1)).lowercased()
             let text = ns.substring(with: m.range(at: 2)).replacingOccurrences(of: "\n", with: " ")
             if verb == "retenir" {
-                if !list.contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) { list.append(text) }
+                if let i = list.firstIndex(where: { $0.text.caseInsensitiveCompare(text) == .orderedSame }) {
+                    if let source, !list[i].sources.isEmpty, !list[i].sources.contains(source) { list[i].sources.append(source) }
+                } else {
+                    list.append(Fact(text: text, sources: source.map { [$0] } ?? []))
+                }
             } else {
                 let words = text.lowercased().split(separator: " ").filter { $0.count > 1 }
                 list.removeAll { f in
-                    let low = f.lowercased()
+                    let low = f.text.lowercased()
                     return low.contains(text.lowercased()) || (!words.isEmpty && words.allSatisfy { low.contains($0) })
                 }
             }
@@ -3402,6 +3565,76 @@ final class PomMemory {
         save(list)
         return re.stringByReplacingMatches(in: answer, range: NSRange(location: 0, length: ns.length), withTemplate: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+// MARK: - Effacer des discussions
+
+/// Efface pour de bon des discussions avec Pom : l'historique, les souvenirs qu'il en a tirés,
+/// les transcriptions que Claude garde pour reprendre une discussion, et le journal de l'écoute.
+enum PomForget {
+    private static let fm = FileManager.default
+    private static let home = fm.homeDirectoryForCurrentUser
+    /// Dossier où Claude range les transcriptions des questions posées par Pom (lancé dans ~/.claude/compagnon-chat).
+    static var transcripts: URL {
+        let cwd = home.appendingPathComponent(".claude/compagnon-chat").path
+        let name = String(cwd.map { $0.isLetter && $0.isASCII || $0.isNumber ? $0 : "-" })
+        return home.appendingPathComponent(".claude/projects/" + name)
+    }
+
+    /// Texte tel qu'il est écrit dans un fichier JSON (guillemets et retours à la ligne échappés).
+    private static func jsonText(_ s: String) -> String {
+        guard let d = try? JSONSerialization.data(withJSONObject: [s]), let t = String(data: d, encoding: .utf8) else { return s }
+        return String(t.dropFirst(2).dropLast(2)).replacingOccurrences(of: "\\/", with: "/")
+    }
+
+    /// Souvenirs notés dans une transcription ([[retenir: …]]), en minuscules.
+    private static func retained(in text: String) -> Set<String> {
+        guard let re = try? NSRegularExpression(pattern: #"\[\[\s*retenir\s*:\s*(.+?)\s*\]\]"#, options: [.caseInsensitive]) else { return [] }
+        let ns = text as NSString
+        return Set(re.matches(in: text, range: NSRange(location: 0, length: ns.length)).map {
+            ns.substring(with: $0.range(at: 1)).replacingOccurrences(of: "\\n", with: " ")
+                .replacingOccurrences(of: "\\\"", with: "\"").lowercased()
+        })
+    }
+
+    /// Efface ces discussions (`all` : tout l'historique, pour garder ce qui sert encore aux autres).
+    /// Renvoie le nombre de transcriptions et de souvenirs effacés.
+    @discardableResult
+    static func erase(_ gone: [PomConversation], keeping kept: [PomConversation]) -> (transcripts: Int, facts: Int) {
+        let ids = Set(gone.map(\.id))
+        let chats = gone.filter { $0.kind == "chat" }
+        let goneSessions = Set(chats.flatMap { ($0.sessions ?? []) + ($0.session.map { [$0] } ?? []) })
+        let keptSessions = Set(kept.flatMap { ($0.sessions ?? []) + ($0.session.map { [$0] } ?? []) }).subtracting(goneSessions)
+        // Questions des discussions effacées, pour retrouver aussi les transcriptions plus anciennes (titres, reprises).
+        let questions = Set(chats.flatMap { $0.turns.map { $0.q.trimmingCharacters(in: .whitespacesAndNewlines) } }.filter { $0.count >= 8 })
+        let needles = questions.map(jsonText)
+
+        var said = Set<String>(), keptSaid = Set<String>(), removed = 0
+        let files = ((try? fm.contentsOfDirectory(at: transcripts, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "jsonl" }
+        for f in files {
+            let sid = f.deletingPathExtension().lastPathComponent
+            guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+            let mine = goneSessions.contains(sid) || (!keptSessions.contains(sid) && needles.contains { text.contains($0) })
+            if mine {
+                said.formUnion(retained(in: text))
+                try? fm.removeItem(at: f)
+                try? fm.removeItem(at: f.deletingPathExtension())   // pièces jointes de la session, s'il y en a
+                removed += 1
+            } else {
+                keptSaid.formUnion(retained(in: text))
+            }
+        }
+        let facts = PomMemory.shared.forget(conversations: ids, said: said, keptSaid: keptSaid)
+
+        // Journal de l'écoute : on retire les questions dites à voix haute.
+        if !questions.isEmpty, let log = try? String(contentsOf: WakeLog.url, encoding: .utf8) {
+            let lines = log.components(separatedBy: "\n")
+            let kept = lines.filter { l in !questions.contains { l.contains($0) } }
+            if kept.count != lines.count { try? kept.joined(separator: "\n").write(to: WakeLog.url, atomically: true, encoding: .utf8) }
+        }
+        return (removed, facts)
     }
 }
 
@@ -3450,7 +3683,8 @@ final class PomChat {
         let prompt = "Donne un titre très court (2 à 5 mots, en français, sans guillemets ni point final) à cette discussion. Réponds uniquement par le titre.\n\nQuestion : \(question.prefix(600))\n\nRéponse : \(answer.prefix(600))"
         let p = Process()
         p.executableURL = URL(fileURLWithPath: bin)
-        p.arguments = ["-p", prompt, "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "project"]
+        p.arguments = ["-p", prompt, "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "project",
+                       "--no-session-persistence"]
         p.currentDirectoryURL = dir
         let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
         p.terminationHandler = { _ in
@@ -3545,10 +3779,10 @@ final class PomChat {
                 }
                 self.sessionID = json["session_id"] as? String ?? self.sessionID
                 self.lastAt = Date()
-                let (reply, timerCommands) = PomTimers.extract(PomMemory.shared.absorb(result))
+                if self.conversationID == nil { self.conversationID = UUID().uuidString }
+                let (reply, timerCommands) = PomTimers.extract(PomMemory.shared.absorb(result, from: self.conversationID))
                 if !timerCommands.isEmpty { MainActor.assumeIsolated { self.onTimers?(timerCommands) } }
                 self.history.append((question, reply))
-                if self.conversationID == nil { self.conversationID = UUID().uuidString }
                 done(reply, true)
             }
         }
