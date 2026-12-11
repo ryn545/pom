@@ -1675,8 +1675,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Limites : la fenêtre de Pom et l'écran visible (coordonnées SwiftUI, y vers le bas).
         let pad: CGFloat = 8
         let loX = max(6, vf.minX - f.minX + pad), hiX = min(Layout.size.width - 6, vf.maxX - f.minX - pad)
-        let loY = max(6, f.maxY - vf.maxY + pad), hiY = min(Layout.size.height - 6, f.maxY - vf.minY - pad)
+        let screenLo = max(6, f.maxY - vf.maxY + pad), screenHi = min(Layout.size.height - 6, f.maxY - vf.minY - pad)
         let cur = Layout.cardFrame(mood)
+        // Pom ne doit jamais être recouvert : la carte reste au-dessus ou en dessous de lui, du côté où il y a le plus de place.
+        let hit = mood.skin.hit
+        let pomTop = Layout.bodyCenter.y - hit.height / 2 - mood.skin.topExtra - 8
+        let pomBottom = Layout.bodyCenter.y + hit.height / 2 + 8
+        let roomAbove = pomTop - screenLo, roomBelow = screenHi - pomBottom
+        let below = roomBelow >= roomAbove
+        let loY = below ? max(screenLo, pomBottom) : screenLo
+        let hiY = below ? screenHi : min(screenHi, pomTop)
 
         // Hauteur du texte mis en forme, pour une largeur donnée.
         let para = NSMutableParagraphStyle(); para.lineSpacing = 1.5
@@ -1703,7 +1711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         // Garde le bord du côté de Pom en place, puis recale dans les limites.
         var x = cur.midX - w / 2
-        var y = mood.inputAbove ? cur.maxY - h : cur.minY
+        var y = below ? loY : hiY - h
         x = min(max(x, loX), hiX - w)
         y = min(max(y, loY), hiY - h)
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
