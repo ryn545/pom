@@ -114,12 +114,15 @@ final class Mood: ObservableObject {
     var onQuickMic: (() -> Void)?
     @Published var card: Card? { didSet { if card == nil { cardExpanded = false; cardFrame = nil } } }
     /// Cadre choisi en tirant un bord ou un coin de la carte (coordonnées de la fenêtre de Pom) ; nil = taille normale.
-    @Published var cardFrame: CGRect? { didSet { Layout.customCard = cardFrame } }
+    @Published var cardFrame: CGRect? { didSet { Layout.customCard = cardFrame; if cardFrame == nil { cardFitted = false } } }
+    /// La carte a été ajustée pour montrer toute la réponse d'un coup.
+    @Published var cardFitted = false
     /// Carte de réponse agrandie en hauteur (bouton en bas à gauche).
     @Published var cardExpanded = false { didSet { Layout.expanded = cardExpanded; cardFrame = nil } }
     var onCloseCard: (() -> Void)?
     var onNewMessage: (() -> Void)?
     var onOpenInClaude: (() -> Void)?
+    var onFitCard: (() -> Void)?
     /// La liste des conversations passées (bouton horloge).
     @Published var historyOpen = false
     @Published var conversations: [PomConversation] = []
@@ -448,6 +451,7 @@ struct Buddy: View {
         if hy < 0 { minY = max(pad, min(s0.minY + d.height, maxY - minH)) }
         if hy > 0 { maxY = min(Layout.size.height - pad, max(s0.maxY + d.height, minY + minH)) }
         mood.cardFrame = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        mood.cardFitted = false
     }
 
     // MARK: Bulle de saisie
@@ -515,6 +519,16 @@ struct Buddy: View {
                     }
                     .buttonStyle(HoverGlow())
                     .help(mood.cardExpanded ? "Réduire la fenêtre" : "Agrandir la fenêtre")
+                    Button { mood.onFitCard?() } label: {
+                        Image(systemName: mood.cardFitted ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.primary.opacity(0.07)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(HoverGlow())
+                    .help(mood.cardFitted ? "Revenir à la taille normale" : "Voir toute la réponse d'un coup")
                     Spacer()
                     Button { mood.onOpenInClaude?() } label: {
                         HStack(spacing: 4) {
@@ -1362,6 +1376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.onMic = { [weak self] in self?.toggleDictation() }
         mood.onCloseCard = { [weak self] in self?.closeCard() }
         mood.onOpenInClaude = { [weak self] in self?.openInClaude() }
+        mood.onFitCard = { [weak self] in self?.fitCardToText() }
         mood.onHistory = { [weak self] in self?.openHistory() }
         mood.onCloseHistory = { [weak self] in self?.closeHistory() }
         mood.onPickConversation = { [weak self] c in self?.pickConversation(c) }
@@ -1649,6 +1664,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let w = mood.timer.map(TimerBar.width) ?? 0, h = Layout.timerHeight
         let cy = Layout.size.height - Layout.timerY(mood)
         return NSRect(x: Layout.bodyCenter.x + mood.timerShift - w / 2, y: cy - h / 2, width: w, height: h)
+    }
+
+    /// Agrandit la carte juste assez pour lire toute la réponse, sans dépasser l'écran ; un second clic la remet à sa taille.
+    func fitCardToText() {
+        if mood.cardFitted { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { mood.cardFrame = nil }; return }
+        guard let card = mood.card else { return }
+        let f = panel.frame
+        let vf = (panel.screen ?? NSScreen.main)?.visibleFrame ?? f
+        // Limites : la fenêtre de Pom et l'écran visible (coordonnées SwiftUI, y vers le bas).
+        let pad: CGFloat = 8
+        let loX = max(6, vf.minX - f.minX + pad), hiX = min(Layout.size.width - 6, vf.maxX - f.minX - pad)
+        let loY = max(6, f.maxY - vf.maxY + pad), hiY = min(Layout.size.height - 6, f.maxY - vf.minY - pad)
+        let cur = Layout.cardFrame(mood)
+
+        // Hauteur du texte mis en forme, pour une largeur donnée.
+        let para = NSMutableParagraphStyle(); para.lineSpacing = 1.5
+        func textHeight(_ w: CGFloat) -> CGFloat {
+            var h: CGFloat = 0
+            for raw in card.detail.components(separatedBy: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "")
+                if line.isEmpty { h += 7; continue }
+                let bullet = line.range(of: #"^([-*•+]|\d+[.)])\s+"#, options: .regularExpression) != nil
+                let size: CGFloat = line.hasPrefix("#") ? 16 : 14
+                let str = NSAttributedString(string: line, attributes: [.font: NSFont.systemFont(ofSize: size, weight: line.hasPrefix("#") ? .bold : .regular), .paragraphStyle: para])
+                h += ceil(str.boundingRect(with: NSSize(width: w - (bullet ? 16 : 0), height: .greatestFiniteMagnitude),
+                                           options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 4
+            }
+            return h * 1.04 + 6
+        }
+        let chrome: CGFloat = 9 * 2 + 26 + 30 + 10   // marges, en-tête, boutons du bas
+        let maxW = min(560, hiX - loX), maxH = hiY - loY
+        var w = max(cur.width, Layout.cardSize.width)
+        var h = textHeight(w - 24 - 8) + chrome
+        // Trop haut pour l'écran : on élargit (jusqu'à 560) avant de grandir encore.
+        while h > maxH && w < maxW { w = min(maxW, w + 40); h = textHeight(w - 24 - 8) + chrome }
+        h = min(max(h, Layout.minCardSize.height), maxH)
+
+        // Garde le bord du côté de Pom en place, puis recale dans les limites.
+        var x = cur.midX - w / 2
+        var y = mood.inputAbove ? cur.maxY - h : cur.minY
+        x = min(max(x, loX), hiX - w)
+        y = min(max(y, loY), hiY - h)
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            mood.cardFrame = CGRect(x: x, y: y, width: w, height: h)
+        }
+        mood.cardFitted = true
     }
 
     /// Rectangle de la carte dans la fenêtre (coordonnées AppKit).
