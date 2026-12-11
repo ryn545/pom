@@ -308,8 +308,9 @@ struct TimerBar: View {
     var onToggle: () -> Void = {}
     var onSkip: () -> Void = {}
     var onClose: () -> Void = {}
+    var onMinimize: () -> Void = {}
 
-    static func width(_ s: PomTimerState) -> CGFloat { s.isPomodoro && !s.finished ? 238 : 214 }
+    static func width(_ s: PomTimerState) -> CGFloat { s.isPomodoro && !s.finished ? 264 : 240 }
 
     private var icon: String {
         if state.finished { return "checkmark" }
@@ -321,16 +322,17 @@ struct TimerBar: View {
         }
     }
     private var tint: Color {
-        state.kind == .pause || state.kind == .longPause ? Color(red: 0.30, green: 0.62, blue: 0.45) : Color.primary.opacity(0.75)
+        state.kind == .pause || state.kind == .longPause ? Color(red: 0.22, green: 0.56, blue: 0.38) : Color.primary.opacity(0.85)
     }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
             let now = ctx.date
             HStack(spacing: 8) {
+                button("arrow.down.right.and.arrow.up.left", help: "Réduire le minuteur", onMinimize)
                 ZStack {
                     if state.kind != .stopwatch {
-                        Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2)
+                        Circle().stroke(Color.primary.opacity(0.2), lineWidth: 2)
                         Circle()
                             .trim(from: 0, to: state.duration > 0 ? min(1, state.elapsed(at: now) / state.duration) : 0)
                             .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -343,7 +345,7 @@ struct TimerBar: View {
                 .frame(width: 20, height: 20)
                 Text(state.title)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.85))
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 Text(PomTimerState.clock(state.shown(at: now)))
@@ -360,20 +362,70 @@ struct TimerBar: View {
         }
         .padding(.leading, 6).padding(.trailing, 5).padding(.vertical, 5)
         .frame(width: Self.width(state))
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+        .background(TimerBar.backdrop(Capsule()))
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+    }
+
+    /// Fond assez opaque pour rester lisible sur un fond clair comme sombre.
+    static func backdrop<S: Shape>(_ shape: S) -> some View {
+        ZStack {
+            shape.fill(.regularMaterial)
+            shape.fill(Color(nsColor: .windowBackgroundColor).opacity(0.7))
+        }
     }
 
     private func button(_ symbol: String, help: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary)
+                .font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color.primary.opacity(0.85))
                 .frame(width: 20, height: 20)
-                .background(Color.primary.opacity(0.08), in: Circle())
+                .background(Color.primary.opacity(0.14), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+}
+
+/// Minuteur réduit : un rond avec le temps au centre et l'anneau de progression sur le bord.
+/// Un clic met en pause ou reprend ; le mini-Pom, en bas à droite, rend sa forme à la barre.
+struct TimerMini: View {
+    let state: PomTimerState
+    var onToggle: () -> Void = {}
+
+    private var tint: Color {
+        state.kind == .pause || state.kind == .longPause ? Color(red: 0.22, green: 0.56, blue: 0.38) : Color.primary.opacity(0.85)
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
+            let now = ctx.date
+            ZStack {
+                if state.kind != .stopwatch {
+                    Circle().stroke(Color.primary.opacity(0.15), lineWidth: 3).padding(3)
+                    Circle()
+                        .trim(from: 0, to: state.duration > 0 ? min(1, state.elapsed(at: now) / state.duration) : 0)
+                        .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .padding(3)
+                }
+                Text(PomTimerState.clock(state.shown(at: now)))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .foregroundStyle(.primary)
+                    .opacity(state.paused ? 0.45 : 1)
+            }
+        }
+        .frame(width: Layout.miniDiameter, height: Layout.miniDiameter)
+        .background(TimerBar.backdrop(Circle()))
+        .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+        .contentShape(Circle())
+        .onTapGesture { if !state.finished { onToggle() } }
+        .help(state.paused ? "Reprendre" : "Pause")
     }
 }

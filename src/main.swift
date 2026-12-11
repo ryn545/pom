@@ -101,8 +101,10 @@ final class Mood: ObservableObject {
     /// Croix de la barre « J'écoute » : arrête l'écoute sans rien envoyer.
     var onCancelListen: (() -> Void)?
     /// Minuteur, chrono ou pomodoro affiché au-dessus de Pom (Timers.swift).
-    @Published var timer: PomTimerState?
+    @Published var timer: PomTimerState? { didSet { if timer == nil { timerMini = false } } }
     @Published var timerShift: CGFloat = 0
+    /// Minuteur réduit : un rond avec le temps, et Pom en miniature en bas à droite.
+    @Published var timerMini = false
     var onTimerToggle: (() -> Void)?
     var onTimerSkip: (() -> Void)?
     var onTimerClose: (() -> Void)?
@@ -247,6 +249,10 @@ enum Layout {
         return y
     }
     static let timerHeight: CGFloat = 30
+    /// Minuteur réduit : diamètre du rond (centré là où est Pom), échelle et place du mini-Pom.
+    static let miniDiameter: CGFloat = 66
+    static let miniScale: CGFloat = 0.42
+    static let miniOffset = CGSize(width: 36, height: 30)
     static func aboveY(_ s: Skin) -> CGFloat { bodyCenter.y - s.hit.height / 2 - s.topExtra - 33 }
     static func belowY(_ s: Skin) -> CGFloat { bodyCenter.y + s.hit.height / 2 + 43 }
     /// Reflet de `Mood.pomScale`, lu par `Skin.hit` et les calculs de place.
@@ -346,10 +352,17 @@ struct Buddy: View {
             }
 
             if let t = mood.timer {
-                TimerBar(state: t, onToggle: { mood.onTimerToggle?() }, onSkip: { mood.onTimerSkip?() },
-                         onClose: { mood.onTimerClose?() })
-                    .position(x: Layout.bodyCenter.x + mood.timerShift, y: Layout.timerY(mood))
-                    .transition(.scale(scale: 0.7, anchor: .bottom).combined(with: .opacity))
+                if mood.timerMini {
+                    TimerMini(state: t, onToggle: { mood.onTimerToggle?() })
+                        .position(Layout.bodyCenter)
+                        .transition(.scale(scale: 0.5).combined(with: .opacity))
+                } else {
+                    TimerBar(state: t, onToggle: { mood.onTimerToggle?() }, onSkip: { mood.onTimerSkip?() },
+                             onClose: { mood.onTimerClose?() },
+                             onMinimize: { withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { mood.timerMini = true } })
+                        .position(x: Layout.bodyCenter.x + mood.timerShift, y: Layout.timerY(mood))
+                        .transition(.scale(scale: 0.7, anchor: .bottom).combined(with: .opacity))
+                }
             }
 
             if mood.glowing {
@@ -359,7 +372,11 @@ struct Buddy: View {
                     .allowsHitTesting(false)
             }
 
-            character.position(Layout.bodyCenter)
+            character
+                .scaleEffect(mood.timerMini ? Layout.miniScale : 1)
+                .offset(mood.timerMini ? Layout.miniOffset : .zero)
+                .animation(.spring(response: 0.4, dampingFraction: 0.8), value: mood.timerMini)
+                .position(Layout.bodyCenter)
 
             if let card = mood.card, !mood.inputOpen {
                 let frame = Layout.cardFrame(mood)
@@ -1273,6 +1290,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Zone du personnage dans la fenêtre (coordonnées AppKit, origine en bas à gauche).
     var bodyRect: NSRect {
+        if mood.timerMini && mood.timer != nil {
+            // Le mini-Pom, en bas à droite du rond du minuteur.
+            let c = NSPoint(x: Layout.bodyCenter.x + Layout.miniOffset.width,
+                            y: Layout.size.height - Layout.bodyCenter.y - Layout.miniOffset.height)
+            let h = mood.skin.hit, k = Layout.miniScale
+            return NSRect(x: c.x - h.width * k / 2 - 4, y: c.y - h.height * k / 2 - 4,
+                          width: h.width * k + 8, height: h.height * k + 8)
+        }
         let c = NSPoint(x: Layout.bodyCenter.x, y: Layout.size.height - Layout.bodyCenter.y)
         let h = mood.skin.hit
         return NSRect(x: c.x - h.width / 2, y: c.y - h.height / 2, width: h.width, height: h.height)
@@ -1600,6 +1625,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let m = NSEvent.mouseLocation
         let f = panel.frame
+        // La zone de Pom change quand le minuteur est réduit (mini-Pom).
+        if !dragging, touch.frame != bodyRect { touch.frame = bodyRect }
         let body = bodyRect.offsetBy(dx: f.minX, dy: f.minY)
         let inside = body.contains(m)
 
@@ -1661,6 +1688,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Rectangle du minuteur dans la fenêtre (coordonnées AppKit).
     func timerRect() -> NSRect {
+        if mood.timerMini {
+            let d = Layout.miniDiameter
+            return NSRect(x: Layout.bodyCenter.x - d / 2, y: Layout.size.height - Layout.bodyCenter.y - d / 2, width: d, height: d)
+        }
         let w = mood.timer.map(TimerBar.width) ?? 0, h = Layout.timerHeight
         let cy = Layout.size.height - Layout.timerY(mood)
         return NSRect(x: Layout.bodyCenter.x + mood.timerShift - w / 2, y: cy - h / 2, width: w, height: h)
@@ -2042,6 +2073,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // MARK: Bulle de saisie
 
     func clicked() {
+        // Clic sur le mini-Pom : le minuteur et Pom reprennent leur forme.
+        if mood.timerMini {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { mood.timerMini = false }
+            touch.frame = bodyRect
+            return
+        }
         if mood.historyOpen { closeHistory(); return }
         if mood.inputOpen { closeInput(); return }
         hopOnce()
