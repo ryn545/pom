@@ -226,8 +226,18 @@ enum Layout {
     @MainActor static func listenY(_ m: Mood) -> CGFloat { aboveY(m.skin) - (m.bubble != nil && !m.speechBelow ? 36 : 0) }
     static let listenSize = CGSize(width: 170, height: 30)
     /// Hauteur du minuteur : juste au-dessus de Pom, et au-dessus de la bulle et de la barre « J'écoute » quand elles sont là.
+    /// Il monte aussi au-dessus de la carte (fin d'une session Claude Code) et de la bulle de saisie, pour ne jamais être caché.
     @MainActor static func timerY(_ m: Mood) -> CGFloat {
-        aboveY(m.skin) - (m.bubble != nil && !m.speechBelow ? 36 : 0) - (m.glowing ? 36 : 0)
+        var y = aboveY(m.skin) - (m.bubble != nil && !m.speechBelow ? 36 : 0) - (m.glowing ? 36 : 0)
+        let gap = 6 + timerHeight / 2
+        if m.inputAbove {
+            if m.inputOpen {
+                y = min(y, aboveY(m.skin) - inputSize.height / 2 - gap)
+            } else if m.card != nil {
+                y = min(y, aboveY(m.skin) - cardSize(m.card).height + inputSize.height / 2 - gap)
+            }
+        }
+        return y
     }
     static let timerHeight: CGFloat = 30
     static func aboveY(_ s: Skin) -> CGFloat { bodyCenter.y - s.hit.height / 2 - s.topExtra - 33 }
