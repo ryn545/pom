@@ -518,7 +518,7 @@ struct Buddy: View {
             }
             .buttonStyle(HoverGlow())
             .help("Conversations passées")
-            if mood.target == .chat {
+            if mood.target != nil {
                 ForEach(mood.attachments.prefix(3)) { a in
                     Button { mood.attachments.removeAll { $0.id == a.id } } label: {
                         Image(nsImage: a.thumb)
@@ -541,13 +541,13 @@ struct Buddy: View {
                         .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
                 }
             }
-            TextField(mood.target == .chat ? (mood.attachments.isEmpty ? "Demande à Claude…" : "Une question dessus ?") : "Demande à Claude Code…", text: $mood.draft)
+            TextField(!mood.attachments.isEmpty ? "Une question dessus ?" : mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, design: .rounded))
                 .focused($focused)
                 .onSubmit { send() }
                 .onExitCommand { mood.onCancel?() }
-            if mood.target == .chat {
+            if mood.target != nil {
                 Button { mood.onAttach?() } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .bold))
@@ -557,6 +557,8 @@ struct Buddy: View {
                 }
                 .buttonStyle(HoverGlow())
                 .help("Fichiers, photos, dossier, commandes slash, plug-ins")
+            }
+            if mood.target == .chat {
                 Button { mood.lookScreen.toggle() } label: {
                     Image(systemName: mood.lookScreen ? "eye.fill" : "eye")
                         .font(.system(size: 11, weight: .semibold))
@@ -601,7 +603,7 @@ struct Buddy: View {
 
     private func send() {
         var text = mood.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty, mood.target == .chat, !mood.attachments.isEmpty {
+        if text.isEmpty, !mood.attachments.isEmpty {
             text = mood.attachments.allSatisfy({ $0.image != nil }) ? "Regarde cette photo." : "Regarde ce que je t'envoie."
         }
         guard !text.isEmpty else { return }
@@ -678,12 +680,24 @@ enum PomExtras {
     }
 
     /// Commandes slash proposées : tes skills, puis celles des plug-ins activés pour Pom.
-    static func commands() -> [Command] {
+    static func commands(allPlugins: Bool = false) -> [Command] {
         var out = skills(in: home.appendingPathComponent(".claude"), prefix: "")
-        for p in installedPlugins() where enabled.contains(p.key) {
-            out += skills(in: URL(fileURLWithPath: p.path), prefix: p.name + ":")
-        }
+        for p in installedPlugins() where allPlugins || enabled.contains(p.key) { out += commands(of: p) }
         return out
+    }
+
+    static func commands(of p: Plugin) -> [Command] {
+        skills(in: URL(fileURLWithPath: p.path), prefix: p.name + ":")
+    }
+
+    /// Chemin d'une pièce jointe pour Claude Code (une image collée est d'abord enregistrée).
+    static func path(of a: Attachment) -> String? {
+        if let u = a.url { return u.path }
+        guard let img = a.image, let d = Attachment.jpeg(img) else { return nil }
+        let dir = home.appendingPathComponent(".claude/compagnon-chat/pieces")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = dir.appendingPathComponent("image-\(Int(Date().timeIntervalSince1970))-\(a.id.uuidString.prefix(6)).jpg")
+        return (try? d.write(to: f)) == nil ? nil : f.path
     }
 
     /// « /nom » d'un skill perso devient « /pom:nom », son nom dans le plug-in de Pom.
@@ -1094,7 +1108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Cmd+V avec une image (ou un fichier photo/vidéo) copiée : on la joint.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, e.modifierFlags.contains(.command),
-                  self.mood.inputOpen, self.mood.target == .chat else { return e }
+                  self.mood.inputOpen, self.mood.target != nil else { return e }
             if e.charactersIgnoringModifiers == "u" { self.pickAttachments(); return nil }
             guard e.charactersIgnoringModifiers == "v" else { return e }
             let pb = NSPasteboard.general
@@ -1727,7 +1741,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let slash = item("Commandes slash", "slash.circle", #selector(noop))
         let sm = NSMenu()
-        let cmds = PomExtras.commands()
+        let code = mood.target == .code
+        let cmds = PomExtras.commands(allPlugins: code)
         if cmds.isEmpty { sm.addItem(NSMenuItem(title: "Aucune commande", action: nil, keyEquivalent: "")) }
         for c in cmds {
             let i = NSMenuItem(title: "/" + c.name, action: #selector(menuPickCommand(_:)), keyEquivalent: "")
@@ -1743,7 +1758,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let pm = NSMenu()
         let installed = PomExtras.installedPlugins()
         if installed.isEmpty { pm.addItem(NSMenuItem(title: "Aucun plug-in installé", action: nil, keyEquivalent: "")) }
-        for pl in installed {
+        for pl in installed where code {
+            // Dans Claude Code, les plug-ins sont déjà là : on propose leurs commandes.
+            let i = NSMenuItem(title: pl.name, action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            let list = PomExtras.commands(of: pl)
+            if list.isEmpty { sub.addItem(NSMenuItem(title: "Aucune commande", action: nil, keyEquivalent: "")) }
+            for c in list {
+                let ci = NSMenuItem(title: "/" + c.name, action: #selector(menuPickCommand(_:)), keyEquivalent: "")
+                ci.target = self; ci.representedObject = c.name; ci.toolTip = c.about
+                sub.addItem(ci)
+            }
+            i.submenu = sub
+            pm.addItem(i)
+        }
+        for pl in installed where !code {
             let i = NSMenuItem(title: pl.name, action: #selector(menuTogglePlugin(_:)), keyEquivalent: "")
             i.target = self
             i.representedObject = pl.key
@@ -1793,7 +1822,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func attach(urls: [URL], images: [NSImage]) {
         let items = urls.compactMap(Attachment.init(url:)) + images.map { Attachment(image: $0) }
         guard !items.isEmpty else { NSSound.beep(); return }
-        if !(mood.inputOpen && mood.target == .chat) { openPom(.chat, look: false) }
+        if !(mood.inputOpen && mood.target != nil) { openPom(.chat, look: false) }
         mood.attachments.append(contentsOf: items.prefix(max(0, 10 - mood.attachments.count)))
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -1826,6 +1855,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             mood.lookScreen = false
             askPom(text, look: look, attachments: atts)
             return
+        }
+        var text = text
+        if !chat, !mood.attachments.isEmpty {
+            let paths = mood.attachments.compactMap(PomExtras.path(of:))
+            mood.attachments = []
+            if !paths.isEmpty {
+                text += "\n\nPièces jointes (lis-les) :\n" + paths.map { "- " + $0 }.joined(separator: "\n")
+            }
         }
         var comps = URLComponents()
         comps.scheme = "claude"
