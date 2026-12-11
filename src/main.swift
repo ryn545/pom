@@ -1146,6 +1146,40 @@ final class TouchView: NSView {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    /// L'icône de la barre des menus : la silhouette de Pom (corps arrondi, bras, pattes),
+    /// yeux et sourire découpés. En gabarit, elle suit le clair et le sombre.
+    static func pomMenuIcon() -> NSImage {
+        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+            NSColor.black.setFill()
+            // Pattes et bras, d'abord, pour que le corps passe par-dessus.
+            NSBezierPath(roundedRect: NSRect(x: 5.6, y: 13, width: 2.3, height: 3.6), xRadius: 1.15, yRadius: 1.15).fill()
+            NSBezierPath(roundedRect: NSRect(x: 10.1, y: 13, width: 2.3, height: 3.6), xRadius: 1.15, yRadius: 1.15).fill()
+            for (x, a) in [(CGFloat(3.4), CGFloat(24)), (CGFloat(14.6), CGFloat(-24))] {
+                let arm = NSBezierPath(roundedRect: NSRect(x: -1.05, y: 0, width: 2.1, height: 4.6), xRadius: 1.05, yRadius: 1.05)
+                var t = AffineTransform(translationByX: x, byY: 7.4)
+                t.rotate(byDegrees: a)
+                arm.transform(using: t)
+                arm.fill()
+            }
+            NSBezierPath(roundedRect: NSRect(x: 2.5, y: 2, width: 13, height: 12), xRadius: 5.4, yRadius: 5.4).fill()
+            // Le visage, découpé dans le corps.
+            NSGraphicsContext.current?.compositingOperation = .destinationOut
+            NSBezierPath(roundedRect: NSRect(x: 6.1, y: 5.4, width: 1.6, height: 2.6), xRadius: 0.8, yRadius: 0.8).fill()
+            NSBezierPath(roundedRect: NSRect(x: 10.3, y: 5.4, width: 1.6, height: 2.6), xRadius: 0.8, yRadius: 0.8).fill()
+            let smile = NSBezierPath()
+            smile.move(to: NSPoint(x: 7.4, y: 9.6))
+            smile.curve(to: NSPoint(x: 10.6, y: 9.6), controlPoint1: NSPoint(x: 8.2, y: 11.1), controlPoint2: NSPoint(x: 9.8, y: 11.1))
+            smile.lineWidth = 1.2
+            smile.lineCapStyle = .round
+            NSColor.black.setStroke()
+            smile.stroke()
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = "Pom"
+        return img
+    }
+
     let mood = Mood()
     var panel: BuddyPanel!
     var touch: TouchView!
@@ -1320,7 +1354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func setupMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "face.smiling", accessibilityDescription: "Compagnon")
+        statusItem.button?.image = AppDelegate.pomMenuIcon()
         let menu = NSMenu()
         let toggle = NSMenuItem(title: "Masquer", action: #selector(toggleVisible(_:)), keyEquivalent: "m")
         toggle.keyEquivalentModifierMask = [.control]
