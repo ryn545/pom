@@ -490,12 +490,7 @@ struct Buddy: View {
             }
             if card.local && card.done {
                 ScrollView(.vertical, showsIndicators: true) {
-                    Text(card.detail)
-                        .font(.system(size: 14, weight: .medium, design: .rounded))
-                        .lineSpacing(1.5)
-                        .foregroundStyle(Color.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    MarkdownText(text: card.detail)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -2470,7 +2465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.historyOpen = false
         cardDismissed = nil
         let last = c.turns.last
-        chatCard = Card(title: oneLine(last?.q ?? c.title), detail: oneLine(last?.a ?? ""), done: true,
+        chatCard = Card(title: oneLine(last?.q ?? c.title), detail: (last?.a ?? "").trimmingCharacters(in: .whitespacesAndNewlines), done: true,
                         target: c.kind == "code" ? .code : .chat, local: true)
         chatCardAt = Date()
         if c.kind == "code" {
@@ -2610,7 +2605,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pomChat.ask(text, images: images, note: note, dirs: Array(dirs)) { [weak self] answer, ok in
             guard let self else { return }
             self.pomThinking = false
-            self.chatCard?.detail = ok ? self.oneLine(answer) : answer
+            self.chatCard?.detail = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if ok, let id = self.pomChat.conversationID {
                 self.pomHistory.record(id: id, kind: "chat", session: self.pomChat.currentSession, question: text, answer: answer)
             }
@@ -3331,3 +3326,70 @@ final class PomChat {
     }
 }
 
+/// Réponse de Pom mise en forme : paragraphes, titres, listes, gras et italique.
+struct MarkdownText: View {
+    let text: String
+
+    private enum Block { case heading(String, Int), bullet(String, String, Int), para(String), gap }
+
+    private var blocks: [Block] {
+        var out: [Block] = []
+        var para: [String] = []
+        func flush() { if !para.isEmpty { out.append(.para(para.joined(separator: " "))); para = [] } }
+        for raw in text.components(separatedBy: "\n") {
+            let indent = raw.prefix(while: { $0 == " " || $0 == "\t" }).count / 2
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { flush(); if case .gap? = out.last {} else if !out.isEmpty { out.append(.gap) }; continue }
+            if line.hasPrefix("```") { continue }
+            if line.hasPrefix("#") {
+                flush()
+                let level = line.prefix(while: { $0 == "#" }).count
+                out.append(.heading(String(line.dropFirst(level)).trimmingCharacters(in: .whitespaces), level)); continue
+            }
+            if let r = line.range(of: #"^([-*•+]|\d+[.)])\s+"#, options: .regularExpression) {
+                flush()
+                let mark = line[r].trimmingCharacters(in: .whitespaces)
+                let bullet = mark.first?.isNumber == true ? mark : "•"
+                out.append(.bullet(bullet, String(line[r.upperBound...]), min(indent, 3))); continue
+            }
+            if line == "---" || line == "***" { flush(); continue }
+            para.append(line)
+        }
+        flush()
+        if case .gap? = out.last { out.removeLast() }
+        return out
+    }
+
+    private func inline(_ s: String) -> Text {
+        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return Text((try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in
+                switch b {
+                case .gap:
+                    Color.clear.frame(height: 3)
+                case .heading(let t, let level):
+                    inline(t)
+                        .font(.system(size: level <= 1 ? 16 : 15, weight: .bold, design: .rounded))
+                        .padding(.top, 2)
+                case .bullet(let mark, let t, let indent):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(mark).font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
+                            .frame(minWidth: 10, alignment: .trailing)
+                        inline(t).font(.system(size: 14, weight: .medium, design: .rounded))
+                    }
+                    .padding(.leading, CGFloat(indent) * 14)
+                case .para(let t):
+                    inline(t).font(.system(size: 14, weight: .medium, design: .rounded))
+                }
+            }
+        }
+        .lineSpacing(1.5)
+        .foregroundStyle(Color.primary)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
