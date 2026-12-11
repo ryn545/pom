@@ -3225,7 +3225,7 @@ final class PomChat {
     }
     var available: Bool { binary != nil }
 
-    var system = "Tu es Pom, un petit compagnon posé sur le bureau du Mac. Réponds en français, de façon courte et naturelle (1 à 4 phrases), sans titres, sans listes et sans mise en forme Markdown."
+    var system = "Tu es Pom, un petit compagnon posé sur le bureau du Mac. Réponds en français, de façon courte et naturelle (1 à 4 phrases), sans titres. Mets en **gras** les mots ou idées clés pour qu'ils se voient bien (avec parcimonie, quelques mots par réponse). Fais une liste à puces seulement si on t'en demande une ou si c'est nettement plus clair."
     private(set) var history: [(question: String, answer: String)] = []
 
     /// Conversation de l'historique en cours (nouvelle après 30 min ou « Nouveau message »).
