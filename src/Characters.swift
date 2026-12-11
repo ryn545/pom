@@ -9,13 +9,13 @@ enum Skin: String, CaseIterable {
     var name: String {
         switch self {
         case .classic: return "Classique"
-        case .football: return "Footballeur"
+        case .football: return "Football"
         case .cat: return "Chat"
         case .wizard: return "Magicien"
         case .onigiri: return "Onigiri"
         case .cactus: return "Cactus"
         case .astronaut: return "Astronaute"
-        case .basket: return "Basketteur"
+        case .basket: return "Basket"
         case .elements: return "Les 4 éléments"
         }
     }
@@ -27,13 +27,9 @@ enum Skin: String, CaseIterable {
 
     /// Zone du personnage à sa taille normale (celle du dessin).
     var baseHit: CGSize {
-        switch self {
-        case .cactus: return CGSize(width: 70, height: 92)
-        case .astronaut: return CGSize(width: 76, height: 80)
-        case .basket: return CGSize(width: 76, height: 72)
-        case .elements: return CGSize(width: 144, height: 48)
-        default: return CGSize(width: 80, height: 74)
-        }
+        if self == .classic { return CGSize(width: 80, height: 74) }
+        let u = Serie.unit(self)
+        return CGSize(width: (self == .elements ? 220 : 100) * u, height: (Serie.ground(self) - Serie.top(self)) * u)
     }
 
     /// Style proposé au départ (on peut le changer dans le menu).
@@ -46,39 +42,35 @@ enum Skin: String, CaseIterable {
 
     /// Ce qui dépasse au-dessus de la zone (oreilles, chapeau…), à la taille normale.
     var baseTopExtra: CGFloat {
-        switch self {
-        case .wizard: return 34
-        case .cat: return 10
-        default: return 0
-        }
+        self == .classic ? 0 : Serie.rise(self) * Serie.unit(self)
     }
 
     /// Petit nom et caractère.
     var nickname: String {
         switch self {
         case .classic: return "Pom"
-        case .football: return "Tiki"
-        case .cat: return "Caramel"
-        case .wizard: return "Mirlo"
-        case .onigiri: return "Nori"
-        case .cactus: return "Pico"
-        case .astronaut: return "Cosmo"
-        case .basket: return "Dunk"
-        case .elements: return "Braise, Goutte, Caillou & Brise"
+        case .football: return "Sifflet"
+        case .cat: return "Miche"
+        case .wizard: return "Grimoire"
+        case .onigiri: return "Ume"
+        case .cactus: return "Hourra"
+        case .astronaut: return "Hublot"
+        case .basket: return "Filet"
+        case .elements: return "Allumette, Glaçon, Gland & Pissenlit"
         }
     }
 
     var trait: String {
         switch self {
         case .classic: return "calme et serviable"
-        case .football: return "fougueux, toujours à fond"
-        case .cat: return "flemmard mais malin"
-        case .wizard: return "mystérieux et théâtral"
-        case .onigiri: return "gourmand et tout doux"
-        case .cactus: return "zen… mais piquant"
-        case .astronaut: return "curieux, la tête dans les étoiles"
-        case .basket: return "sûr de lui, adore frimer"
-        case .elements: return "une petite équipe soudée"
+        case .football: return "arbitre juste, carton toujours prêt"
+        case .cat: return "pelote, sieste et petites moues"
+        case .wizard: return "un livre de sorts qui scintille"
+        case .onigiri: return "sautille dès qu'il est content"
+        case .cactus: return "applaudit tout, piques comprises"
+        case .astronaut: return "une planète en orbite autour du casque"
+        case .basket: return "le panier qui ne rate jamais"
+        case .elements: return "feu, eau, terre et air, en bande"
         }
     }
 
@@ -86,14 +78,14 @@ enum Skin: String, CaseIterable {
     var hello: String {
         switch self {
         case .classic: return "Salut, moi c'est Pom !"
-        case .football: return "Tiki sur le terrain ! On joue ?"
-        case .cat: return "Caramel. Je veux bien t'aider… un peu."
-        case .wizard: return "Mirlo le magicien, à ton service…"
-        case .onigiri: return "Nori ! J'ai un petit creux de code"
-        case .cactus: return "Pico. Doucement, on respire."
-        case .astronaut: return "Cosmo, prêt au décollage !"
-        case .basket: return "Dunk ! Passe-moi la balle."
-        case .elements: return "Braise, Goutte, Caillou et Brise !"
+        case .football: return "Sifflet ! Coup d'envoi quand tu veux."
+        case .cat: return "Miche. Je veux bien aider… entre deux siestes."
+        case .wizard: return "Grimoire. Ouvre-moi, j'ai des sorts pour ton code."
+        case .onigiri: return "Ume ! Prêt à sautiller avec toi."
+        case .cactus: return "Hourra ! On applaudit chaque petite victoire."
+        case .astronaut: return "Hublot au rapport, orbite stable !"
+        case .basket: return "Filet ! Lance, je rattrape."
+        case .elements: return "Allumette, Glaçon, Gland et Pissenlit, au complet !"
         }
     }
 
@@ -101,13 +93,13 @@ enum Skin: String, CaseIterable {
     var doneLines: [String] {
         switch self {
         case .classic: return ["C'est fini !", "Et voilà !"]
-        case .football: return ["Buuut !", "Lucarne !", "Victoire !"]
-        case .cat: return ["Fini. Je retourne dormir.", "Miaou, c'est prêt."]
-        case .wizard: return ["Abracadabra !", "Le sort est lancé ✦"]
-        case .onigiri: return ["C'est cuit !", "Itadakimasu !"]
-        case .cactus: return ["Tout pousse bien.", "Fini, sans stress."]
-        case .astronaut: return ["Mission accomplie !", "Atterrissage réussi !"]
-        case .basket: return ["Panier !", "Trois points !", "Swish !"]
+        case .football: return ["Coup de sifflet final !", "But validé !", "Fin du match !"]
+        case .cat: return ["Fini. Sieste méritée.", "Miaou, c'est prêt."]
+        case .wizard: return ["Abracadabra !", "Le sort a marché ✦"]
+        case .onigiri: return ["C'est prêt, tout chaud !", "Hop, terminé !"]
+        case .cactus: return ["Hourra !", "Bravo, bravo !"]
+        case .astronaut: return ["Mission accomplie !", "Retour en orbite !"]
+        case .basket: return ["Swish !", "Dans le filet !", "Panier !"]
         case .elements: return ["Les quatre ont fini !", "Équipe au complet !"]
         }
     }
@@ -116,13 +108,13 @@ enum Skin: String, CaseIterable {
     var wakeLine: String {
         switch self {
         case .classic: return "Oh, coucou !"
-        case .football: return "Je suis prêt, coach !"
+        case .football: return "Reprise du jeu !"
         case .cat: return "Mrrr… quoi ?"
-        case .wizard: return "Qui ose me réveiller ?"
-        case .onigiri: return "C'est l'heure du goûter ?"
-        case .cactus: return "Mmh… bonjour."
+        case .wizard: return "Qui tourne mes pages ?"
+        case .onigiri: return "Hop, debout !"
+        case .cactus: return "Hourra, tu es là !"
         case .astronaut: return "Houston, je suis là !"
-        case .basket: return "Échauffé, on y va !"
+        case .basket: return "Prêt pour le prochain tir !"
         case .elements: return "Debout tout le monde !"
         }
     }
@@ -392,7 +384,9 @@ struct CharacterView: View {
     private var skin: Skin { mood.skin }
 
     var body: some View {
-        TimelineView(.animation(paused: mood.face != .working)) { tl in
+        // La nouvelle série vit en continu (24 images par seconde) ; Pom ne bouge que lorsqu'il travaille.
+        TimelineView(.animation(minimumInterval: skin == .classic ? nil : 1.0 / 24,
+                                paused: skin == .classic ? mood.face != .working : mood.face == .sleeping)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             let working = mood.face == .working
             ZStack {
@@ -418,8 +412,8 @@ struct CharacterView: View {
                 }
             }
             .frame(width: skin.baseHit.width, height: skin.baseHit.height)
-            .offset(y: working ? bob(t) : 0)
-            .rotationEffect(.degrees(working ? sin(t * 2.2) * 2 : 0), anchor: .bottom)
+            .offset(y: working && skin == .classic ? bob(t) : 0)
+            .rotationEffect(.degrees(working && skin == .classic ? sin(t * 2.2) * 2 : 0), anchor: .bottom)
         }
         .animation(.easeInOut(duration: 0.25), value: mood.face)
         .animation(.spring(response: 0.35, dampingFraction: 0.6), value: mood.attention)
@@ -435,7 +429,7 @@ struct CharacterView: View {
     }
 
     @ViewBuilder private func figure(_ t: Double) -> some View {
-        if skin != .classic { ChibiFigure(mood: mood, t: t, working: working) }
+        if skin != .classic { SerieFigure(mood: mood, t: t) }
         else if mood.style == .pixel { pixelFigure(t) } else { roundFigure(t) }
     }
 
