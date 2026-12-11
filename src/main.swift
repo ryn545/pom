@@ -112,9 +112,11 @@ final class Mood: ObservableObject {
     var onDropFiles: (([URL], [NSImage]) -> Void)?
     var onMic: (() -> Void)?
     var onQuickMic: (() -> Void)?
-    @Published var card: Card? { didSet { if card == nil { cardExpanded = false } } }
+    @Published var card: Card? { didSet { if card == nil { cardExpanded = false; cardFrame = nil } } }
+    /// Cadre choisi en tirant un bord ou un coin de la carte (coordonnées de la fenêtre de Pom) ; nil = taille normale.
+    @Published var cardFrame: CGRect? { didSet { Layout.customCard = cardFrame } }
     /// Carte de réponse agrandie en hauteur (bouton en bas à gauche).
-    @Published var cardExpanded = false { didSet { Layout.expanded = cardExpanded } }
+    @Published var cardExpanded = false { didSet { Layout.expanded = cardExpanded; cardFrame = nil } }
     var onCloseCard: (() -> Void)?
     var onNewMessage: (() -> Void)?
     var onOpenInClaude: (() -> Void)?
@@ -234,8 +236,10 @@ enum Layout {
             if m.inputOpen {
                 y = min(y, aboveY(m.skin) - inputSize.height / 2 - gap)
             } else if m.card != nil {
-                y = min(y, aboveY(m.skin) - cardSize(m.card).height + inputSize.height / 2 - gap)
+                y = min(y, cardFrame(m).minY - gap)
             }
+        } else if m.card != nil && !m.inputOpen, let r = m.cardFrame, r.maxY > y - gap {
+            y = min(y, r.minY - gap)   // carte agrandie vers le haut, par-dessus Pom
         }
         return y
     }
@@ -254,11 +258,22 @@ enum Layout {
     static let expandedCardSize = CGSize(width: 320, height: 300)
     /// Reflet de `Mood.cardExpanded`, lu par les calculs de place.
     static var expanded = false
+    /// Reflet de `Mood.cardFrame`.
+    static var customCard: CGRect?
+    static let minCardSize = CGSize(width: 240, height: 110)
     static func cardSize(_ c: Card?) -> CGSize {
-        c?.local == true && c?.done == true ? (expanded ? expandedCardSize : tallCardSize) : cardSize
+        if let r = customCard { return r.size }
+        return c?.local == true && c?.done == true ? (expanded ? expandedCardSize : tallCardSize) : cardSize
     }
     /// Décalage de la carte, plus haute que la bulle de saisie.
     static func cardLift(_ c: Card?) -> CGFloat { (cardSize(c).height - inputSize.height) / 2 }
+    /// Cadre de la carte dans la fenêtre (coordonnées SwiftUI, y vers le bas).
+    @MainActor static func cardFrame(_ m: Mood) -> CGRect {
+        if let r = m.cardFrame { return r }
+        let s = cardSize(m.card)
+        let cy = m.inputAbove ? aboveY(m.skin) - cardLift(m.card) : belowY(m.skin) + cardLift(m.card)
+        return CGRect(x: bodyCenter.x + m.inputShift - s.width / 2, y: cy - s.height / 2, width: s.width, height: s.height)
+    }
     static let speechFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
 }
 
@@ -283,6 +298,7 @@ struct Buddy: View {
     @ObservedObject var mood: Mood
     @State private var breathe = false
     @State private var zFloat = false
+    @State private var resizeStart: CGRect?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -343,11 +359,11 @@ struct Buddy: View {
             character.position(Layout.bodyCenter)
 
             if let card = mood.card, !mood.inputOpen {
+                let frame = Layout.cardFrame(mood)
                 Group { if mood.historyOpen { historyView } else { cardView(card) } }
+                    .overlay { resizeHandles(frame.size) }
                     .transition(.scale(scale: 0.8, anchor: mood.inputAbove ? .bottom : .top).combined(with: .opacity))
-                    .position(x: Layout.bodyCenter.x + mood.inputShift,
-                              y: mood.inputAbove ? Layout.aboveY(mood.skin) - Layout.cardLift(card)
-                                                 : Layout.belowY(mood.skin) + Layout.cardLift(card))
+                    .position(x: frame.midX, y: frame.midY)
             }
 
             if mood.inputOpen {
@@ -358,6 +374,7 @@ struct Buddy: View {
             }
         }
         .frame(width: Layout.size.width, height: Layout.size.height)
+        .coordinateSpace(name: "pomPanel")
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.bubble)
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: mood.inputOpen)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: mood.card)
@@ -378,6 +395,59 @@ struct Buddy: View {
             withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathe = true }
             withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) { zFloat = true }
         }
+    }
+
+    // MARK: Redimensionner la carte
+
+    /// Poignées invisibles sur les bords et les coins : seul le côté tiré bouge, l'opposé reste en place.
+    private func resizeHandles(_ size: CGSize) -> some View {
+        let edge: CGFloat = 10, corner: CGFloat = 18
+        return ZStack {
+            ForEach(0..<9) { i in
+                let hx = i % 3 - 1, hy = i / 3 - 1
+                if hx != 0 || hy != 0 {
+                    let w = hx == 0 ? max(0, size.width - corner * 2) : (hy == 0 ? edge : corner)
+                    let h = hy == 0 ? max(0, size.height - corner * 2) : (hx == 0 ? edge : corner)
+                    let ix: CGFloat = hx == 0 ? 0 : (hy == 0 ? edge / 2 - 3 : corner / 2 - 4)
+                    let iy: CGFloat = hy == 0 ? 0 : (hx == 0 ? edge / 2 - 3 : corner / 2 - 4)
+                    Color.clear
+                        .frame(width: w, height: h)
+                        .contentShape(Rectangle())
+                        .pointerStyle(.frameResize(position: Self.resizePosition(hx, hy)))
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("pomPanel"))
+                            .onChanged { g in resize(hx: hx, hy: hy, by: g.translation) }
+                            .onEnded { _ in resizeStart = nil })
+                        .position(x: size.width / 2 + CGFloat(hx) * (size.width / 2 - ix),
+                                  y: size.height / 2 + CGFloat(hy) * (size.height / 2 - iy))
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private static func resizePosition(_ hx: Int, _ hy: Int) -> FrameResizePosition {
+        switch (hx, hy) {
+        case (-1, -1): return .topLeading
+        case (0, -1): return .top
+        case (1, -1): return .topTrailing
+        case (-1, 0): return .leading
+        case (1, 0): return .trailing
+        case (-1, 1): return .bottomLeading
+        case (0, 1): return .bottom
+        default: return .bottomTrailing
+        }
+    }
+
+    private func resize(hx: Int, hy: Int, by d: CGSize) {
+        let s0 = resizeStart ?? Layout.cardFrame(mood)
+        if resizeStart == nil { resizeStart = s0 }
+        let minW = Layout.minCardSize.width, minH = Layout.minCardSize.height, pad: CGFloat = 6
+        var minX = s0.minX, maxX = s0.maxX, minY = s0.minY, maxY = s0.maxY
+        if hx < 0 { minX = max(pad, min(s0.minX + d.width, maxX - minW)) }
+        if hx > 0 { maxX = min(Layout.size.width - pad, max(s0.maxX + d.width, minX + minW)) }
+        if hy < 0 { minY = max(pad, min(s0.minY + d.height, maxY - minH)) }
+        if hy > 0 { maxY = min(Layout.size.height - pad, max(s0.maxY + d.height, minY + minH)) }
+        mood.cardFrame = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
     // MARK: Bulle de saisie
@@ -1529,7 +1599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let overSpeech = mood.bubble != nil && mood.bubbleLink != nil
             && speechRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
         let overCard = mood.card != nil && !mood.inputOpen
-            && cardRect().insetBy(dx: -4, dy: -4).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+            && cardRect().insetBy(dx: -8, dy: -8).offsetBy(dx: f.minX, dy: f.minY).contains(m)
         dotsView.frame = dotsRect
         dotsView.active = dotsShown
         let overDots = dotsShown && dotsRect.offsetBy(dx: f.minX, dy: f.minY).contains(m)
@@ -1587,10 +1657,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Rectangle de la carte dans la fenêtre (coordonnées AppKit).
     func cardRect() -> NSRect {
-        let w = Layout.cardSize(mood.card).width, h = Layout.cardSize(mood.card).height
-        let y = mood.inputAbove ? Layout.aboveY(mood.skin) - Layout.cardLift(mood.card) : Layout.belowY(mood.skin) + Layout.cardLift(mood.card)
-        let cy = Layout.size.height - y
-        return NSRect(x: Layout.bodyCenter.x + mood.inputShift - w / 2, y: cy - h / 2, width: w, height: h)
+        let r = Layout.cardFrame(mood)
+        return NSRect(x: r.minX, y: Layout.size.height - r.maxY, width: r.width, height: r.height)
     }
 
     /// Rectangle de la bulle de saisie dans la fenêtre (coordonnées AppKit).
@@ -1621,8 +1689,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let ih = Layout.cardSize(mood.card).height
         let above = screenY(Layout.belowY(mood.skin)) - ih < vf.minY + margin
         let iShift = shift(halfWidth: max(Layout.inputSize.width, Layout.cardSize(mood.card).width) / 2)
-        if above != mood.inputAbove { mood.inputAbove = above }
-        if iShift != mood.inputShift { mood.inputShift = iShift }
+        if mood.cardFrame == nil || mood.card == nil {
+            if above != mood.inputAbove { mood.inputAbove = above }
+            if iShift != mood.inputShift { mood.inputShift = iShift }
+        }
 
         // Bulle de parole : au-dessus, sauf si elle dépasse en haut.
         if let text = mood.bubble {
