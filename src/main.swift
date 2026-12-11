@@ -5,6 +5,7 @@ import Carbon.HIToolbox
 import Speech
 import AVFoundation
 import EventKit
+import UniformTypeIdentifiers
 
 // MARK: - État
 
@@ -83,6 +84,10 @@ final class Mood: ObservableObject {
     @Published var micLevel: CGFloat = 0
     /// Croix de la barre « J'écoute » : arrête l'écoute sans rien envoyer.
     var onCancelListen: (() -> Void)?
+    /// Photos et vidéos jointes à la prochaine question.
+    @Published var attachments: [Attachment] = []
+    var onAttach: (() -> Void)?
+    var onDropFiles: (([URL], [NSImage]) -> Void)?
     var onMic: (() -> Void)?
     var onQuickMic: (() -> Void)?
     @Published var card: Card? { didSet { if card == nil { cardExpanded = false } } }
@@ -193,7 +198,7 @@ enum Layout {
         return v > 0 ? CGFloat(v) : 1
     }()
     static let minScale = 0.6, maxScale = 2.4
-    static let inputSize = CGSize(width: 300, height: 34)
+    static let inputSize = CGSize(width: 340, height: 34)
     static let cardSize = CGSize(width: 300, height: 64)
     static let tallCardSize = CGSize(width: 320, height: 156)
     static let expandedCardSize = CGSize(width: 320, height: 300)
@@ -513,13 +518,45 @@ struct Buddy: View {
             }
             .buttonStyle(HoverGlow())
             .help("Conversations passées")
-            TextField(mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft)
+            if mood.target == .chat {
+                ForEach(mood.attachments.prefix(3)) { a in
+                    Button { mood.attachments.removeAll { $0.id == a.id } } label: {
+                        Image(nsImage: a.thumb)
+                            .resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: 24, height: 24)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay {
+                                if a.isVideo {
+                                    Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
+                                        .foregroundStyle(.white).shadow(radius: 1.5)
+                                }
+                            }
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.white.opacity(0.7), lineWidth: 0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Retirer")
+                }
+                if mood.attachments.count > 3 {
+                    Text("+\(mood.attachments.count - 3)")
+                        .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
+                }
+            }
+            TextField(mood.target == .chat ? (mood.attachments.isEmpty ? "Demande à Claude…" : "Une question dessus ?") : "Demande à Claude Code…", text: $mood.draft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, design: .rounded))
                 .focused($focused)
                 .onSubmit { send() }
                 .onExitCommand { mood.onCancel?() }
             if mood.target == .chat {
+                Button { mood.onAttach?() } label: {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.primary.opacity(0.07)))
+                }
+                .buttonStyle(HoverGlow())
+                .help("Joindre des photos ou des vidéos (ou glisse-les sur Pom, ou colle-les)")
                 Button { mood.lookScreen.toggle() } label: {
                     Image(systemName: mood.lookScreen ? "eye.fill" : "eye")
                         .font(.system(size: 11, weight: .semibold))
@@ -546,7 +583,7 @@ struct Buddy: View {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
-                    .background(Circle().fill(mood.draft.trimmingCharacters(in: .whitespaces).isEmpty
+                    .background(Circle().fill(mood.draft.trimmingCharacters(in: .whitespaces).isEmpty && mood.attachments.isEmpty
                                               ? Color.gray.opacity(0.5) : Color(red: 0.85, green: 0.47, blue: 0.34)))
             }
             .buttonStyle(HoverGlow())
@@ -556,10 +593,17 @@ struct Buddy: View {
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
+            Attachment.load(providers) { urls, images in mood.onDropFiles?(urls, images) }
+            return true
+        }
     }
 
     private func send() {
-        let text = mood.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = mood.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty, mood.target == .chat, !mood.attachments.isEmpty {
+            text = mood.attachments.contains { $0.isVideo } ? "Regarde ce que je t'envoie." : "Regarde cette photo."
+        }
         guard !text.isEmpty else { return }
         mood.onSubmit?(text)
     }
@@ -579,6 +623,147 @@ struct Buddy: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: mood.hovered)
             .id(mood.skin.rawValue + mood.style.rawValue)
             .transition(.scale(scale: 0.6).combined(with: .opacity))
+    }
+}
+
+/// Une photo ou une vidéo jointe à une question.
+struct Attachment: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL?
+    let image: NSImage?
+    let isVideo: Bool
+    let thumb: NSImage
+
+    static func == (a: Attachment, b: Attachment) -> Bool { a.id == b.id }
+
+    init(image: NSImage) { url = nil; self.image = image; isVideo = false; thumb = image }
+
+    init?(url: URL) {
+        let type = UTType(filenameExtension: url.pathExtension) ?? .data
+        if type.conforms(to: .image), let img = NSImage(contentsOf: url) {
+            self.url = url; image = img; isVideo = false; thumb = img
+        } else if type.conforms(to: .audiovisualContent) {
+            let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 200, height: 200)
+            let cg = try? gen.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil)
+            self.url = url; image = nil; isVideo = true
+            thumb = cg.map { NSImage(cgImage: $0, size: .zero) } ?? NSImage(systemSymbolName: "film", accessibilityDescription: nil)!
+        } else { return nil }
+    }
+
+    /// Fichiers et images présents dans un presse-papiers (glisser-déposer, Cmd+V).
+    static func read(_ pb: NSPasteboard) -> ([URL], [NSImage]) {
+        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
+            .filter { u in let t = UTType(filenameExtension: u.pathExtension) ?? .data
+                      return t.conforms(to: .image) || t.conforms(to: .audiovisualContent) }
+        if !urls.isEmpty { return (urls, []) }
+        guard pb.canReadObject(forClasses: [NSImage.self], options: nil) else { return ([], []) }
+        return ([], (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage]) ?? [])
+    }
+
+    /// Même chose depuis un dépôt SwiftUI.
+    static func load(_ providers: [NSItemProvider], done: @escaping ([URL], [NSImage]) -> Void) {
+        let group = DispatchGroup()
+        var urls: [URL] = [], images: [NSImage] = []
+        let lock = NSLock()
+        for p in providers {
+            group.enter()
+            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                _ = p.loadObject(ofClass: URL.self) { u, _ in
+                    if let u { lock.lock(); urls.append(u); lock.unlock() }
+                    group.leave()
+                }
+            } else {
+                p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, _ in
+                    if let d, let img = NSImage(data: d) { lock.lock(); images.append(img); lock.unlock() }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) { done(urls, images) }
+    }
+
+    /// Image réduite en JPEG (côté max 1600 px) pour l'envoyer à Claude.
+    static func jpeg(_ cg: CGImage, maxSide: CGFloat = 1600) -> Data? {
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        let k = min(1, maxSide / max(w, h))
+        let W = max(1, Int(w * k)), H = max(1, Int(h * k))
+        guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: W, height: H))
+        guard let out = ctx.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+    }
+
+    static func jpeg(_ image: NSImage) -> Data? {
+        var r = NSRect(origin: .zero, size: image.size)
+        return image.cgImage(forProposedRect: &r, context: nil, hints: nil).flatMap { jpeg($0) }
+    }
+
+    /// Prépare l'envoi : les photos en JPEG ; pour une vidéo, des images prises tout du long
+    /// et ce qui s'y dit (transcrit sur le Mac). `note` décrit le tout pour Claude.
+    static func prepare(_ items: [Attachment], done: @escaping ([Data], String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var images: [Data] = []
+            var parts: [String] = []
+            var photos = 0
+            for a in items {
+                if let img = a.image {
+                    if let d = jpeg(img) { images.append(d); photos += 1 }
+                    continue
+                }
+                guard a.isVideo, let url = a.url else { continue }
+                let asset = AVURLAsset(url: url)
+                let duration = max(0.1, CMTimeGetSeconds(asset.duration))
+                let n = min(8, max(3, Int(duration / 5)))
+                let gen = AVAssetImageGenerator(asset: asset)
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 1280, height: 1280)
+                gen.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+                gen.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+                var stamps: [String] = []
+                for i in 0..<n {
+                    let t = duration * (Double(i) + 0.5) / Double(n)
+                    if let cg = try? gen.copyCGImage(at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil),
+                       let d = jpeg(cg, maxSide: 1280) {
+                        images.append(d); stamps.append(clock(t))
+                    }
+                }
+                var line = "une vidéo « \(url.lastPathComponent) » de \(clock(duration)) : \(stamps.count) images prises à \(stamps.joined(separator: ", "))"
+                if let said = transcribe(url), !said.isEmpty { line += " ; ce qu'on y entend : « \(said) »" }
+                else { line += " (pas de paroles reconnues)" }
+                if photos > 0 { parts.append(photos == 1 ? "1 photo" : "\(photos) photos"); photos = 0 }
+                parts.append(line)
+            }
+            if photos > 0 { parts.append(photos == 1 ? "1 photo" : "\(photos) photos") }
+            let note = "\n\n(Pièces jointes, dans l'ordre des images ci-dessus : " + parts.joined(separator: " ; ") + ".)"
+            DispatchQueue.main.async { done(images, note) }
+        }
+    }
+
+    private static func clock(_ t: Double) -> String {
+        let s = Int(t.rounded()); return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// Ce qui est dit dans une vidéo, reconnu sur le Mac (30 s au plus d'attente).
+    private static func transcribe(_ url: URL) -> String? {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
+              let rec = SFSpeechRecognizer(locale: Locale(identifier: "fr-FR")), rec.isAvailable else { return nil }
+        let req = SFSpeechURLRecognitionRequest(url: url)
+        if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        req.shouldReportPartialResults = false
+        let sem = DispatchSemaphore(value: 0)
+        var text: String?
+        let task = rec.recognitionTask(with: req) { r, e in
+            if let r, r.isFinal { text = r.bestTranscription.formattedString; sem.signal() }
+            else if e != nil { sem.signal() }
+        }
+        if sem.wait(timeout: .now() + 30) == .timedOut { task.cancel() }
+        return text.map { String($0.prefix(3000)) }
     }
 }
 
@@ -677,6 +862,20 @@ final class TouchView: NSView {
     private var startOrigin = NSPoint.zero
     private var lastX: CGFloat = 0
     private var dragging = false
+
+    /// Photos ou vidéos déposées sur Pom.
+    var onDropFiles: (([URL], [NSImage]) -> Void)?
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let (u, i) = Attachment.read(sender.draggingPasteboard)
+        return u.isEmpty && i.isEmpty ? [] : .copy
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let (urls, images) = Attachment.read(sender.draggingPasteboard)
+        guard !(urls.isEmpty && images.isEmpty) else { return false }
+        onDropFiles?(urls, images)
+        return true
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -780,6 +979,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return NSRect(x: h.width - 22, y: h.height - 22, width: 22, height: 22)
         }
         touch.onClick = { [weak self] in self?.clicked() }
+        touch.registerForDraggedTypes([.fileURL, .tiff, .png])
+        touch.onDropFiles = { [weak self] urls, images in self?.attach(urls: urls, images: images) }
         touch.onDragStart = { [weak self] in self?.dragStarted() }
         touch.onDrag = { [weak self] dx in self?.mood.tilt = max(-14, min(14, Double(-dx) * 1.5)) }
         touch.onDragEnd = { [weak self] in self?.dragEnded() }
@@ -787,6 +988,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.contentView = container
 
         mood.onSubmit = { [weak self] text in self?.submit(text) }
+        mood.onAttach = { [weak self] in self?.pickAttachments() }
+        mood.onDropFiles = { [weak self] urls, images in self?.attach(urls: urls, images: images) }
+        // Cmd+V avec une image (ou un fichier photo/vidéo) copiée : on la joint.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self, e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "v",
+                  self.mood.inputOpen, self.mood.target == .chat else { return e }
+            let pb = NSPasteboard.general
+            let (urls, images) = Attachment.read(pb)
+            if urls.isEmpty && images.isEmpty { return e }
+            if !urls.isEmpty || pb.string(forType: .string) == nil {
+                self.attach(urls: urls, images: images); return nil
+            }
+            return e
+        }
         mood.onCancel = { [weak self] in self?.closeInput() }
         mood.onOpenLink = { [weak self] in self?.openLastConversation() }
         mood.onDismissUpdate = { [weak self] in self?.dismissUpdate() }
@@ -1395,6 +1610,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.inputOpen = true
     }
 
+    /// Fenêtre « Ouvrir » pour choisir des photos ou des vidéos.
+    func pickAttachments() {
+        let open = NSOpenPanel()
+        open.allowedContentTypes = [.image, .movie, .audiovisualContent]
+        open.allowsMultipleSelection = true
+        open.message = "Choisis des photos ou des vidéos à montrer à Pom"
+        open.prompt = "Joindre"
+        panel.allowKey = true
+        NSApp.activate(ignoringOtherApps: true)
+        open.begin { [weak self] r in
+            guard let self, r == .OK else { return }
+            self.attach(urls: open.urls, images: [])
+        }
+    }
+
+    /// Ajoute des photos/vidéos à la prochaine question, et ouvre la bulle de Pom en Chat.
+    func attach(urls: [URL], images: [NSImage]) {
+        let items = urls.compactMap(Attachment.init(url:)) + images.map { Attachment(image: $0) }
+        guard !items.isEmpty else { NSSound.beep(); return }
+        if !(mood.inputOpen && mood.target == .chat) { openPom(.chat, look: false) }
+        mood.attachments.append(contentsOf: items.prefix(max(0, 10 - mood.attachments.count)))
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
     func closeInput() {
         guard mood.inputOpen else { return }
         dictation.stop()
@@ -1416,9 +1656,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             closeInput()
             lastTarget = .chat
             let words = text.lowercased()
-            let look = mood.lookScreen || ["écran", "ecran", "regarde"].contains { words.contains($0) }
+            let atts = mood.attachments
+            mood.attachments = []
+            let look = mood.lookScreen || (atts.isEmpty && ["écran", "ecran", "regarde"].contains { words.contains($0) })
             mood.lookScreen = false
-            askPom(text, look: look)
+            askPom(text, look: look, attachments: atts)
             return
         }
         var comps = URLComponents()
@@ -1747,15 +1989,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Pose la question à Claude et affiche la réponse dans la carte, sans ouvrir l'app.
-    func askPom(_ text: String, look: Bool = false) {
+    func askPom(_ text: String, look: Bool = false, attachments: [Attachment] = []) {
         cardDismissed = nil
         cardCodeSession = nil
-        chatCard = Card(title: oneLine(text), detail: look ? "Je regarde ton écran…" : "Réflexion…",
-                        done: false, target: .chat, local: true)
+        let detail = attachments.contains { $0.isVideo } ? "Je regarde ta vidéo…"
+            : !attachments.isEmpty ? (attachments.count > 1 ? "Je regarde tes photos…" : "Je regarde ta photo…")
+            : look ? "Je regarde ton écran…" : "Réflexion…"
+        chatCard = Card(title: oneLine(text), detail: detail, done: false, target: .chat, local: true)
         chatCardAt = Date()
         pomThinking = true
         refreshCard()
-        guard look else { sendToPom(text, image: nil); return }
+        if !attachments.isEmpty {
+            Attachment.prepare(attachments) { [weak self] images, note in
+                guard let self else { return }
+                if look {
+                    self.captureScreen { shot in
+                        self.sendToPom(text, images: images + (shot.map { [$0] } ?? []),
+                                       note: note + (shot == nil ? "" : "\n(La dernière image est une capture de mon écran prise à l'instant.)"))
+                    }
+                } else {
+                    self.sendToPom(text, images: images, note: note)
+                }
+            }
+            return
+        }
+        guard look else { sendToPom(text, images: []); return }
         captureScreen { [weak self] image in
             guard let self else { return }
             guard let image else {
@@ -1765,7 +2023,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.refreshCard()
                 return
             }
-            self.sendToPom(text, image: image)
+            self.sendToPom(text, images: [image], note: "\n\n(Ci-dessus, une capture de mon écran prise à l'instant.)")
         }
     }
 
@@ -1800,9 +2058,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func sendToPom(_ text: String, image: Data?) {
-        if image != nil { chatCard?.detail = "Réflexion…"; refreshCard() }
-        pomChat.ask(text, image: image) { [weak self] answer, ok in
+    func sendToPom(_ text: String, images: [Data], note: String = "") {
+        if !images.isEmpty { chatCard?.detail = "Réflexion…"; refreshCard() }
+        pomChat.ask(text, images: images, note: note) { [weak self] answer, ok in
             guard let self else { return }
             self.pomThinking = false
             self.chatCard?.detail = ok ? self.oneLine(answer) : answer
@@ -2442,17 +2700,16 @@ final class PomChat {
         history = c.turns.map { ($0.q, $0.a) }
     }
 
-    func ask(_ question: String, image: Data? = nil, done: @escaping (String, Bool) -> Void) {
+    func ask(_ question: String, images: [Data] = [], note: String = "", done: @escaping (String, Bool) -> Void) {
         guard let bin = binary else { done("Claude n'est pas installé.", false); return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // La question part en JSON sur l'entrée standard, avec la capture d'écran s'il y en a une.
         var content: [[String: Any]] = []
-        if let image {
+        for image in images.prefix(20) {
             content.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg",
                                                          "data": image.base64EncodedString()]])
         }
-        content.append(["type": "text", "text": image == nil ? question
-                        : question + "\n\n(Ci-dessus, une capture de mon écran prise à l'instant.)"])
+        content.append(["type": "text", "text": question + note])
         let message: [String: Any] = ["type": "user", "message": ["role": "user", "content": content]]
         guard var input = try? JSONSerialization.data(withJSONObject: message) else { done("Erreur interne.", false); return }
         input.append(0x0A)
