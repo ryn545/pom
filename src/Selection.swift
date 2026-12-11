@@ -51,6 +51,8 @@ struct SelectionView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13, design: .rounded))
                     .disabled(model.busy != nil)
+                    // Entrée envoie la consigne à Pom avec le passage (comme « Expliquer »).
+                    .onSubmit { if model.busy == nil { model.onAction?(.explain) } }
                 Button { model.onClose?() } label: {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
                         .frame(width: 20, height: 20)
