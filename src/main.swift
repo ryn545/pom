@@ -19,6 +19,11 @@ struct Card: Equatable {
     var target: Target
     /// Réponse écrite par Pom lui-même (pas dans l'app Claude).
     var local = false
+    /// Fil de la discussion avec Pom : échanges précédents, question en cours, conversation de l'historique.
+    var thread: [PomConversation.Turn] = []
+    var question: String?
+    var convID: String?
+    var pinned = false
 }
 
 enum Face { case normal, happy, surprised, sleeping, working }
@@ -61,6 +66,15 @@ final class PomHistory {
         items.removeAll { $0.id == id }
         items.insert(conv, at: 0)
         if items.count > 100 { items.removeLast(items.count - 100) }
+        save()
+    }
+
+    func item(_ id: String) -> PomConversation? { items.first { $0.id == id } }
+
+    /// Remplace le titre provisoire (la première question) par un titre court.
+    func setTitle(_ id: String, _ title: String) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].title = title
         save()
     }
 
@@ -125,6 +139,7 @@ final class Mood: ObservableObject {
     var onNewMessage: (() -> Void)?
     var onOpenInClaude: (() -> Void)?
     var onFitCard: (() -> Void)?
+    var onPinCard: (() -> Void)?
     /// La liste des conversations passées (bouton horloge).
     @Published var historyOpen = false
     @Published var conversations: [PomConversation] = []
@@ -503,6 +518,9 @@ struct Buddy: View {
                     .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 HStack(spacing: 2) {
+                    if card.local && card.convID != nil {
+                        smallIcon(card.pinned ? "pin.fill" : "pin", help: card.pinned ? "Désépingler la discussion" : "Épingler la discussion") { mood.onPinCard?() }
+                    }
                     smallIcon("clock", help: "Conversations passées") { mood.onHistory?() }
                     smallIcon("square.and.pencil", help: "Nouveau message") { mood.onNewMessage?() }
                     smallIcon("waveform", help: "Dicter un message") { mood.onQuickMic?() }
@@ -510,11 +528,28 @@ struct Buddy: View {
                 }
             }
             if card.local && card.done {
-                ScrollView(.vertical, showsIndicators: true) {
-                    MarkdownText(text: card.detail)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        if card.question == nil {
+                            MarkdownText(text: card.detail)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(Array(card.thread.enumerated()), id: \.offset) { _, t in
+                                    userBubble(t.q)
+                                    pomBubble(t.a)
+                                }
+                                userBubble(card.question ?? "")
+                                pomBubble(card.detail)
+                                Color.clear.frame(height: 1).id("bas")
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .onAppear { DispatchQueue.main.async { proxy.scrollTo("bas", anchor: .bottom) } }
+                    .onChange(of: card.detail) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("bas", anchor: .bottom) } } }
                 }
-                .frame(maxHeight: .infinity, alignment: .topLeading)
             } else {
                 Text(card.detail)
                     .font(.system(size: 12.5, weight: .medium, design: .rounded))
@@ -582,6 +617,30 @@ struct Buddy: View {
         // Pour répondre à Pom, seulement la flèche : un clic ailleurs dans la carte ne fait rien.
         .onTapGesture { if !card.local { mood.onOpenLink?() } }
         .help(card.local ? "" : card.target == .chat ? "Ouvrir le chat" : "Ouvrir la conversation dans Code")
+    }
+
+    /// Bulle de la question, à droite (comme Messages).
+    private func userBubble(_ q: String) -> some View {
+        HStack {
+            Spacer(minLength: 36)
+            Text(q.trimmingCharacters(in: .whitespacesAndNewlines))
+                .font(.system(size: 13, weight: .regular, design: .rounded))
+                .foregroundStyle(.white)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 11).padding(.vertical, 7)
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+
+    /// Bulle de la réponse de Pom, à gauche, mise en forme.
+    private func pomBubble(_ a: String) -> some View {
+        HStack {
+            MarkdownText(text: a.trimmingCharacters(in: .whitespacesAndNewlines))
+                .padding(.horizontal, 11).padding(.vertical, 8)
+                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Spacer(minLength: 20)
+        }
     }
 
     private var historyView: some View {
@@ -1409,6 +1468,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self else { return }
             self.pomHistory.togglePin(c.id)
             self.mood.conversations = self.pomHistory.items
+            if self.chatCard?.convID == c.id { self.chatCard?.pinned = self.pomHistory.item(c.id)?.pinned == true; self.refreshCard() }
+        }
+        mood.onPinCard = { [weak self] in
+            guard let self, let id = self.chatCard?.convID else { return }
+            self.pomHistory.togglePin(id)
+            self.mood.conversations = self.pomHistory.items
+            self.chatCard?.pinned = self.pomHistory.item(id)?.pinned == true
+            self.refreshCard()
         }
         mood.onNewMessage = { [weak self] in
             guard let self else { return }
@@ -1719,9 +1786,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         // Hauteur du texte mis en forme, pour une largeur donnée.
         let para = NSMutableParagraphStyle(); para.lineSpacing = 1.5
+        // Tout le fil : questions et réponses, chaque bulle ajoute ses marges.
+        let turns = card.thread + (card.question.map { [PomConversation.Turn(q: $0, a: card.detail)] } ?? [])
+        let fitText = turns.isEmpty ? card.detail : turns.map { $0.q + "\n\n" + $0.a }.joined(separator: "\n\n")
+        let bubbles = CGFloat(turns.count * 2)
         func textHeight(_ w: CGFloat) -> CGFloat {
-            var h: CGFloat = 0
-            for raw in card.detail.components(separatedBy: "\n") {
+            var h: CGFloat = bubbles * 24
+            for raw in fitText.components(separatedBy: "\n") {
                 let line = raw.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "**", with: "")
                 if line.isEmpty { h += 7; continue }
                 let bullet = line.range(of: #"^([-*•+]|\d+[.)])\s+"#, options: .regularExpression) != nil
@@ -2515,7 +2586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.bubble = nil
         mood.runningSessions = list
         mood.historyRunning = true
-        mood.pinsOpen = false
+        mood.pinsOpen = true
         mood.historyOpen = true
         mood.card = Card(title: "", detail: "", done: true, target: .code, local: true)   // place réservée
         placeBubbles()
@@ -2524,7 +2595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func openHistory() {
         mood.historyRunning = false
         mood.historyKind = mood.target ?? lastTarget ?? .chat
-        mood.pinsOpen = false
+        mood.pinsOpen = true
         if mood.historyKind == .update { mood.historyKind = .chat }
         closeInput()
         loadAppHistory()
@@ -2571,8 +2642,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.historyOpen = false
         cardDismissed = nil
         let last = c.turns.last
-        chatCard = Card(title: oneLine(last?.q ?? c.title), detail: (last?.a ?? "").trimmingCharacters(in: .whitespacesAndNewlines), done: true,
+        var card = Card(title: oneLine(c.title), detail: (last?.a ?? "").trimmingCharacters(in: .whitespacesAndNewlines), done: true,
                         target: c.kind == "code" ? .code : .chat, local: true)
+        card.thread = Array(c.turns.dropLast())
+        card.question = last?.q
+        card.convID = c.id
+        card.pinned = c.pinned == true
+        chatCard = card
         chatCardAt = Date()
         if c.kind == "code" {
             cardCodeSession = c.session
@@ -2633,7 +2709,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             : attachments.contains { $0.isVideo } ? "Je regarde ta vidéo…"
             : !attachments.isEmpty ? (attachments.count > 1 ? "Je regarde tes photos…" : "Je regarde ta photo…")
             : look ? "Je regarde ton écran…" : "Réflexion…"
-        chatCard = Card(title: oneLine(text), detail: detail, done: false, target: .chat, local: true)
+        var card = Card(title: oneLine(text), detail: detail, done: false, target: .chat, local: true)
+        card.question = text
+        if pomChat.continuing, let id = pomChat.conversationID {
+            card.thread = pomChat.history.map { PomConversation.Turn(q: $0.question, a: $0.answer) }
+            card.convID = id
+            if let c = pomHistory.item(id) { card.title = c.title; card.pinned = c.pinned == true }
+        }
+        chatCard = card
         chatCardAt = Date()
         pomThinking = true
         refreshCard()
@@ -2714,6 +2797,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.chatCard?.detail = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if ok, let id = self.pomChat.conversationID {
                 self.pomHistory.record(id: id, kind: "chat", session: self.pomChat.currentSession, question: text, answer: answer)
+                self.chatCard?.convID = id
+                self.chatCard?.pinned = self.pomHistory.item(id)?.pinned == true
+                // Première question : un titre court remplace la question en guise de titre.
+                if self.pomHistory.item(id)?.turns.count == 1 {
+                    self.pomChat.makeTitle(question: text, answer: answer) { [weak self] title in
+                        guard let self, let title else { return }
+                        self.pomHistory.setTitle(id, title)
+                        self.mood.conversations = self.pomHistory.items
+                        if self.chatCard?.convID == id { self.chatCard?.title = title; self.refreshCard() }
+                    }
+                }
             }
             self.chatCard?.done = true
             self.refreshCard()
@@ -3339,6 +3433,30 @@ final class PomChat {
     var currentSession: String? { sessionID }
 
     func reset() { sessionID = nil; lastAt = nil; history = []; conversationID = nil }
+    /// Vrai si la prochaine question continue la discussion en cours (moins de 30 min).
+    var continuing: Bool {
+        guard sessionID != nil, let at = lastAt else { return false }
+        return Date().timeIntervalSince(at) < 30 * 60
+    }
+
+    /// Titre court d'une discussion, demandé à un petit modèle (2 à 5 mots, comme les titres de Claude).
+    func makeTitle(question: String, answer: String, done: @escaping (String?) -> Void) {
+        guard let bin = binary else { done(nil); return }
+        let prompt = "Donne un titre très court (2 à 5 mots, en français, sans guillemets ni point final) à cette discussion. Réponds uniquement par le titre.\n\nQuestion : \(question.prefix(600))\n\nRéponse : \(answer.prefix(600))"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = ["-p", prompt, "--model", "haiku", "--tools", "", "--strict-mcp-config", "--setting-sources", "project"]
+        p.currentDirectoryURL = dir
+        let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { _ in
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            var t = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            t = t.components(separatedBy: "\n").first ?? ""
+            t = t.trimmingCharacters(in: CharacterSet(charactersIn: "\"«»*#. "))
+            DispatchQueue.main.async { done(t.isEmpty || t.count > 60 ? nil : t) }
+        }
+        do { try p.run() } catch { done(nil) }
+    }
     /// Minuteurs demandés dans la réponse (balises [[minuteur: …]], [[pomodoro: …]]…).
     var onTimers: (([PomTimers.Command]) -> Void)?
 
