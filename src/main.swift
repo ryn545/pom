@@ -32,6 +32,9 @@ struct PomConversation: Codable, Identifiable, Equatable {
     var title: String
     var at: Double
     var turns: [Turn]
+    /// Conversations lues dans l'app Claude : dossier (Code) ou résumé (Chat), et repère.
+    var note: String?
+    var fromApp: Bool?
 }
 
 /// L'historique des conversations, enregistré sur le disque.
@@ -99,6 +102,12 @@ final class Mood: ObservableObject {
     /// La liste des conversations passées (bouton horloge).
     @Published var historyOpen = false
     @Published var conversations: [PomConversation] = []
+    /// Historique de l'app Claude (Chat et Code), et la source affichée.
+    @Published var appConversations: [PomConversation] = []
+    @Published var appLoading = false
+    @Published var historyFromApp = false
+    /// Chat ou Code : ce que montre l'historique.
+    @Published var historyKind: Target = .chat
     var onHistory: (() -> Void)?
     var onCloseHistory: (() -> Void)?
     var onPickConversation: ((PomConversation) -> Void)?
@@ -163,7 +172,7 @@ struct HistoryRow: View {
                     .background(Circle().fill(Color.primary.opacity(0.06)))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(conv.title).font(.system(size: 12, weight: .semibold, design: .rounded)).lineLimit(1)
-                    Text(conv.turns.last?.a.replacingOccurrences(of: "\n", with: " ") ?? "")
+                    Text(conv.turns.last?.a.replacingOccurrences(of: "\n", with: " ") ?? conv.note ?? "")
                         .font(.system(size: 10.5, design: .rounded)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -177,7 +186,8 @@ struct HistoryRow: View {
         }
         .buttonStyle(HoverGlow())
         .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
-        .help(conv.kind == "code" ? "Revoir cette demande à Code" : "Reprendre cette conversation avec Pom")
+        .help(conv.fromApp == true ? (conv.kind == "code" ? "Ouvrir cette session dans Claude Code" : "Ouvrir cette discussion dans Claude")
+              : conv.kind == "code" ? "Revoir cette demande à Code" : "Reprendre cette conversation avec Pom")
     }
 }
 
@@ -432,19 +442,35 @@ struct Buddy: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Image(systemName: "clock").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                Text("Conversations").font(.system(size: 12.5, weight: .bold, design: .rounded))
+                Text(mood.historyKind == .code ? "Code" : "Chat").font(.system(size: 12.5, weight: .bold, design: .rounded))
+                Spacer(minLength: 4)
+                Picker("", selection: $mood.historyFromApp) {
+                    Text("Claude App").tag(true)
+                    Text("Pom").tag(false)
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
                 Spacer(minLength: 4)
                 smallIcon("xmark", help: "Fermer") { mood.onCloseHistory?() }
             }
             .padding(.horizontal, 12).padding(.top, 9)
-            if mood.conversations.isEmpty {
-                Text("Pas encore de conversation avec Pom.")
-                    .font(.system(size: 12, design: .rounded)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            let kind = mood.historyKind == .code ? "code" : "chat"
+            let list = (mood.historyFromApp ? mood.appConversations : mood.conversations).filter { $0.kind == kind }
+            if list.isEmpty {
+                Group {
+                    if mood.historyFromApp && mood.appLoading { ProgressView().controlSize(.small) }
+                    else {
+                        Text(mood.historyFromApp
+                             ? (kind == "code" ? "Aucune session Code dans l'app Claude." : "Aucune discussion trouvée. Ouvre l'app Claude une fois pour la mettre à jour.")
+                             : "Pas encore de conversation avec Pom.")
+                    }
+                }
+                .font(.system(size: 12, design: .rounded)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 1) {
-                        ForEach(mood.conversations) { c in
+                        ForEach(list) { c in
                             HistoryRow(conv: c) { mood.onPickConversation?(c) }
                         }
                     }
@@ -2116,13 +2142,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var cardCodeSession: String?
 
     func openHistory() {
+        mood.historyKind = mood.target ?? lastTarget ?? .chat
+        if mood.historyKind == .update { mood.historyKind = .chat }
         closeInput()
+        loadAppHistory()
         bubbleTimer?.cancel()
         mood.bubble = nil
         mood.conversations = pomHistory.items
         mood.historyOpen = true
         mood.card = Card(title: "", detail: "", done: true, target: .chat, local: true)   // place réservée
         placeBubbles()
+    }
+
+    /// Relit l'historique de l'app Claude, sans bloquer Pom.
+    func loadAppHistory() {
+        guard !mood.appLoading else { return }
+        mood.appLoading = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let list = AppHistory.chats() + AppHistory.codeSessions()
+            DispatchQueue.main.async {
+                self?.mood.appConversations = list
+                self?.mood.appLoading = false
+            }
+        }
     }
 
     func closeHistory() {
@@ -2133,6 +2175,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func pickConversation(_ c: PomConversation) {
+        if c.fromApp == true {
+            closeHistory()
+            if c.kind == "code" {
+                if let sid = c.session, let url = URL(string: "claude://code/continue?session=\(sid)&source=desktop_action") {
+                    NSWorkspace.shared.open(url)
+                }
+            } else if let uuid = c.session, let url = URL(string: "claude://claude.ai/chat/\(uuid)") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
         mood.historyOpen = false
         cardDismissed = nil
         let last = c.turns.last
