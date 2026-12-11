@@ -81,6 +81,8 @@ final class Mood: ObservableObject {
     @Published var glowing = false
     /// Volume du micro pendant l'écoute (0 à 1), pour la barre « J'écoute ».
     @Published var micLevel: CGFloat = 0
+    /// Croix de la barre « J'écoute » : arrête l'écoute sans rien envoyer.
+    var onCancelListen: (() -> Void)?
     var onMic: (() -> Void)?
     var onQuickMic: (() -> Void)?
     @Published var card: Card? { didSet { if card == nil { cardExpanded = false } } }
@@ -180,6 +182,9 @@ enum Layout {
     static let size = CGSize(width: 760, height: 1100)
     static let bodyCenter = CGPoint(x: 380, y: 550)
     /// Centre d'une bulle au-dessus / en dessous, selon la taille du personnage.
+    /// Hauteur de la barre « J'écoute » : au-dessus de la bulle quand il y en a une.
+    @MainActor static func listenY(_ m: Mood) -> CGFloat { aboveY(m.skin) - (m.bubble != nil && !m.speechBelow ? 36 : 0) }
+    static let listenSize = CGSize(width: 170, height: 30)
     static func aboveY(_ s: Skin) -> CGFloat { bodyCenter.y - s.hit.height / 2 - s.topExtra - 33 }
     static func belowY(_ s: Skin) -> CGFloat { bodyCenter.y + s.hit.height / 2 + 43 }
     /// Reflet de `Mood.pomScale`, lu par `Skin.hit` et les calculs de place.
@@ -261,11 +266,9 @@ struct Buddy: View {
             }
 
             if mood.glowing {
-                ListenBar(level: mood.micLevel)
-                    .position(x: Layout.bodyCenter.x + mood.speechShift,
-                              y: Layout.aboveY(mood.skin) - (mood.bubble != nil && !mood.speechBelow ? 36 : 0))
+                ListenBar(level: mood.micLevel) { mood.onCancelListen?() }
+                    .position(x: Layout.bodyCenter.x + mood.speechShift, y: Layout.listenY(mood))
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
             }
 
             if mood.glowing {
@@ -582,6 +585,7 @@ struct Buddy: View {
 /// Petite barre au-dessus de Pom : elle montre qu'il écoute, et bouge avec la voix.
 struct ListenBar: View {
     let level: CGFloat
+    var onClose: () -> Void = {}
     private let weights: [CGFloat] = [0.55, 0.85, 1, 0.75, 0.5]
 
     var body: some View {
@@ -601,8 +605,17 @@ struct ListenBar: View {
             }
             .frame(height: 14)
             .animation(.easeOut(duration: 0.12), value: level)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Arrêter d'écouter")
         }
-        .padding(.horizontal, 11).padding(.vertical, 6)
+        .padding(.leading, 11).padding(.trailing, 5).padding(.vertical, 5)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
@@ -904,7 +917,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// Raccourcis globaux, actifs dans toutes les apps :
-    /// Ctrl+M masque/affiche, Ctrl+I parle à Pom (Chat), Ctrl+U (Code), Ctrl+Option+I (Chat avec l'œil).
+    /// Ctrl+M masque/affiche, Ctrl+I parle à Pom (Chat), Ctrl+U (Code), Ctrl+Option+I (Chat avec l'œil),
+    /// Ctrl+Option+M allume ou coupe l'écoute de « Hey Pom ».
     func registerHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
@@ -918,6 +932,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 case 2: me.openPom(.chat, look: false)
                 case 3: me.openPom(.code, look: false)
                 case 4: me.openPom(.chat, look: true)
+                case 5: me.toggleHeyPom()
                 default: me.toggleCompanion()
                 }
             }
@@ -928,6 +943,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ("i", kVK_ANSI_I, UInt32(controlKey), 2),
             ("u", kVK_ANSI_U, UInt32(controlKey), 3),
             ("i", kVK_ANSI_I, UInt32(controlKey | optionKey), 4),
+            ("m", kVK_ANSI_M, UInt32(controlKey | optionKey), 5),
         ]
         for (char, fallback, mods, n) in keys {
             var ref: EventHotKeyRef?
@@ -1006,7 +1022,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             && speechRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
         let overCard = mood.card != nil && !mood.inputOpen
             && cardRect().insetBy(dx: -4, dy: -4).offsetBy(dx: f.minX, dy: f.minY).contains(m)
-        if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard) }
+        let overListen = mood.glowing && listenRect().insetBy(dx: -6, dy: -6).offsetBy(dx: f.minX, dy: f.minY).contains(m)
+        if !dragging { panel.ignoresMouseEvents = !(inside || overInput || overSpeech || overCard || overListen) }
 
         if m != lastMouse {
             lastMouse = m
@@ -1040,6 +1057,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func speechRect() -> NSRect {
         let cy = Layout.size.height - (mood.speechBelow ? Layout.belowY(mood.skin) : Layout.aboveY(mood.skin))
         return NSRect(x: Layout.bodyCenter.x + mood.speechShift - speechWidth / 2, y: cy - 16, width: speechWidth, height: 32)
+    }
+
+    /// Rectangle de la barre « J'écoute » dans la fenêtre (coordonnées AppKit).
+    func listenRect() -> NSRect {
+        let s = Layout.listenSize
+        let cy = Layout.size.height - Layout.listenY(mood)
+        return NSRect(x: Layout.bodyCenter.x + mood.speechShift - s.width / 2, y: cy - s.height / 2, width: s.width, height: s.height)
     }
 
     /// Rectangle de la carte dans la fenêtre (coordonnées AppKit).
@@ -1246,7 +1270,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sizeMenu.addItem(reset)
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
-        let hey = NSMenuItem(title: "Répondre à « Hey Pom »", action: #selector(toggleHeyPom), keyEquivalent: "")
+        let hey = NSMenuItem(title: "Écouter « Hey Pom »", action: #selector(toggleHeyPom), keyEquivalent: "m")
+        hey.keyEquivalentModifierMask = [.control, .option]
         hey.target = self
         hey.state = heyPomOn ? .on : .off
         hey.toolTip = "Pom écoute en continu (point orange du micro) et répond quand tu dis « Hey Pom » suivi de ta question."
@@ -1598,6 +1623,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         wakeWord.onListening = { [weak self] on in self?.mood.glowing = on }
         wakeWord.onLevel = { [weak self] l in self?.mood.micLevel = l }
+        mood.onCancelListen = { [weak self] in
+            guard let self else { return }
+            self.wakeWord.cancelListening()
+            self.mood.bubble = nil
+            self.voiceTurn = false
+        }
         wakeWord.onPartial = { [weak self] text in
             guard let self, !text.isEmpty else { return }
             self.say(text, for: 6)
@@ -1627,6 +1658,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             say("Dis « Hey Pom » pour me parler", for: 4)
         } else {
             wakeWord.stop()
+            voiceTurn = false
+            say("Je n'écoute plus · Ctrl+Option+M pour me rallumer", for: 3)
         }
     }
     let pomChat = PomChat()
@@ -2029,6 +2062,18 @@ final class WakeWord {
         listening(true)
         begin(afterWake: true)
         armSilence()
+    }
+
+    /// Croix de la barre : on arrête cette écoute sans rien envoyer, puis on attend un nouveau « Hey Pom ».
+    func cancelListening() {
+        guard heardWake else { return }
+        silenceWork?.cancel()
+        heardWake = false; followUp = false
+        question = ""; earlier = ""
+        teardown()
+        listening(false)
+        WakeLog.write("écoute arrêtée avec la croix")
+        if running { scheduleRestart(after: 0.5) }
     }
 
     private func armSilence() {
