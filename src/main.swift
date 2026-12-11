@@ -35,6 +35,8 @@ struct PomConversation: Codable, Identifiable, Equatable {
     /// Conversations lues dans l'app Claude : dossier (Code) ou résumé (Chat), et repère.
     var note: String?
     var fromApp: Bool?
+    /// Épinglée : en haut de l'historique (étoile de l'app Claude, ou épinglée dans Pom).
+    var pinned: Bool?
 }
 
 /// L'historique des conversations, enregistré sur le disque.
@@ -59,6 +61,17 @@ final class PomHistory {
         items.removeAll { $0.id == id }
         items.insert(conv, at: 0)
         if items.count > 100 { items.removeLast(items.count - 100) }
+        save()
+    }
+
+    /// Épingle ou désépingle une conversation avec Pom.
+    func togglePin(_ id: String) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].pinned = items[i].pinned == true ? nil : true
+        save()
+    }
+
+    private func save() {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(items) { try? data.write(to: file, options: .atomic) }
     }
@@ -108,6 +121,9 @@ final class Mood: ObservableObject {
     @Published var historyFromApp = false
     /// Chat ou Code : ce que montre l'historique.
     @Published var historyKind: Target = .chat
+    /// Section « Épinglées » de l'historique : repliée par défaut.
+    @Published var pinsOpen = false
+    var onTogglePin: ((PomConversation) -> Void)?
     var onHistory: (() -> Void)?
     var onCloseHistory: (() -> Void)?
     var onPickConversation: ((PomConversation) -> Void)?
@@ -468,11 +484,17 @@ struct Buddy: View {
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let pins = list.filter { $0.pinned == true }
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 1) {
-                        ForEach(list) { c in
-                            HistoryRow(conv: c) { mood.onPickConversation?(c) }
+                        if !pins.isEmpty {
+                            pinsHeader(pins.count)
+                            if mood.pinsOpen {
+                                ForEach(pins) { c in row(c) }
+                                Divider().padding(.horizontal, 8).padding(.vertical, 3)
+                            }
                         }
+                        ForEach(list.filter { $0.pinned != true }) { c in row(c) }
                     }
                     .padding(.horizontal, 5).padding(.bottom, 6)
                 }
@@ -482,6 +504,37 @@ struct Buddy: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.5), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+    }
+
+    private func row(_ c: PomConversation) -> some View {
+        HistoryRow(conv: c) { mood.onPickConversation?(c) }
+            .contextMenu {
+                if c.fromApp != true {
+                    Button(c.pinned == true ? "Désépingler" : "Épingler") { mood.onTogglePin?(c) }
+                }
+            }
+    }
+
+    /// En-tête repliable des conversations épinglées.
+    private func pinsHeader(_ n: Int) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { mood.pinsOpen.toggle() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "pin.fill").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                Text("Épinglées").font(.system(size: 11.5, weight: .bold, design: .rounded))
+                Text("\(n)").font(.system(size: 10.5, weight: .semibold, design: .rounded)).foregroundStyle(.tertiary)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .bold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(mood.pinsOpen ? 90 : 0))
+            }
+            .padding(.horizontal, 7).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(HoverGlow())
+        .help(mood.pinsOpen ? "Replier les épinglées" : "Voir les épinglées")
     }
 
     private func smallIcon(_ icon: String, help: String, _ action: @escaping () -> Void) -> some View {
@@ -1154,6 +1207,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mood.onHistory = { [weak self] in self?.openHistory() }
         mood.onCloseHistory = { [weak self] in self?.closeHistory() }
         mood.onPickConversation = { [weak self] c in self?.pickConversation(c) }
+        mood.onTogglePin = { [weak self] c in
+            guard let self else { return }
+            self.pomHistory.togglePin(c.id)
+            self.mood.conversations = self.pomHistory.items
+        }
         mood.onNewMessage = { [weak self] in
             guard let self else { return }
             self.pomChat.reset()
@@ -2143,6 +2201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func openHistory() {
         mood.historyKind = mood.target ?? lastTarget ?? .chat
+        mood.pinsOpen = false
         if mood.historyKind == .update { mood.historyKind = .chat }
         closeInput()
         loadAppHistory()

@@ -32,6 +32,7 @@ enum AppHistory {
             var c = PomConversation(id: "app-" + sid, kind: "code", session: sid, title: title, at: at, turns: [])
             c.note = folder
             c.fromApp = true
+            c.pinned = j["isStarred"] as? Bool == true
             list.append(c)
         }
         return Array(list.sorted { $0.at > $1.at }.prefix(limit))
@@ -85,6 +86,7 @@ enum AppHistory {
                                             at: date?.timeIntervalSince1970 ?? 0, turns: [])
                     c.note = (o["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Dans l’app Claude"
                     c.fromApp = true
+                    c.pinned = o["is_starred"] as? Bool == true
                     if o["is_temporary"] as? Bool != true, o["is_archived"] as? Bool != true { out.append(c) }
                     return
                 }
