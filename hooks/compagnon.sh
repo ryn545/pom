@@ -4,8 +4,11 @@ dir="$HOME/.claude/compagnon"; att="$HOME/.claude/compagnon-attention"; mkdir -p
 input=$(cat)
 # Les questions posées directement à Pom ne comptent pas comme du travail de Claude Code.
 case "$input" in *'/.claude/compagnon-chat"'*) exit 0 ;; esac
-id=$(printf '%s' "$input" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -1)
-tool=$(printf '%s' "$input" | sed -n 's/.*"tool_name"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_]*\)".*/\1/p' | head -1)
+# Le premier champ trouvé est celui de l'évènement : les suivants peuvent venir d'un outil
+# qui parle d'une autre session, et feraient croire qu'elle travaille.
+first() { printf '%s' "$input" | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[A-Za-z0-9_-]*\"" | head -1 | sed 's/.*"\([A-Za-z0-9_-]*\)"$/\1/'; }
+id=$(first session_id)
+tool=$(first tool_name)
 [ -z "$id" ] && id="inconnu"
 mode="$1"
 # Une question posée à l'utilisateur : il doit intervenir.

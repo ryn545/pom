@@ -49,7 +49,7 @@ enum AppHistory {
             guard let d = try? Data(contentsOf: f),
                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                   let sid = j["sessionId"] as? String else { continue }
-            let mine = [j["cliSessionId"] as? String].compactMap { $0 } + ((j["priorCliSessionIds"] as? [String]) ?? [])
+            let mine = [sid, j["cliSessionId"] as? String].compactMap { $0 } + ((j["priorCliSessionIds"] as? [String]) ?? [])
             guard mine.contains(where: ids.contains) else { continue }
             let title = (j["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Session sans titre"
             let at = ((j["lastActivityAt"] as? Double) ?? (j["createdAt"] as? Double) ?? 0) / 1000
