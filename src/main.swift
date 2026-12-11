@@ -1345,6 +1345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var panel: BuddyPanel!
     var touch: TouchView!
     var statusItem: NSStatusItem!
+    let usageBar = UsageBar()
     var loginItem: NSMenuItem!
 
     /// Zone du personnage dans la fenêtre (coordonnées AppKit, origine en bas à gauche).
@@ -1550,6 +1551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quitter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
+        usageBar.start()
     }
 
     /// « Ce que Pom sait de toi » et « Effacer sa mémoire ».
