@@ -1932,7 +1932,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !mood.inputOpen else { return }
         mood.face = .happy
         hopOnce()
-        if mood.card == nil { say(mood.skin.doneLines.randomElement() ?? "C'est fini !", link: .code, for: 8) }
+        // Pas de bulle si l'app Claude est déjà au premier plan : on voit déjà que c'est fini.
+        let claudeInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.anthropic.claudefordesktop"
+        if mood.card == nil && !claudeInFront { say(mood.skin.doneLines.randomElement() ?? "C'est fini !", link: .code, for: 8) }
         setFace(.normal, after: 2)
     }
 
