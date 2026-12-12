@@ -4,18 +4,16 @@ Pom est un petit personnage qui vit sur ton écran, par défaut en bas à droite
 
 Ce qu'il sait faire :
 
-- **Suivre Claude Code** : il tape sur son ordinateur quand Claude travaille, lève la main quand Claude attend ta réponse ou une autorisation, et te prévient quand c'est fini.
-- **Montrer la dernière réponse** dans une carte, sans ouvrir Claude ; un clic sur sa bulle te ramène à la conversation.
-- **Discuter avec toi** (Ctrl + I) ou **envoyer une demande à Claude Code** (Ctrl + U), en tapant ou à la voix avec la dictée.
-- **Regarder ton écran** pour répondre à une question sur ce que tu vois (Ctrl + Option + I).
-- **Retoucher le texte sélectionné**, partout sur le Mac : une petite bulle apparaît au-dessus de la sélection pour le corriger, le reformuler ou l'expliquer.
-- **Lancer un minuteur, un chrono ou un pomodoro** : demande-le-lui (« lance un minuteur de 10 min », « un pomodoro de 50 min avec 10 min de pause »), il s'affiche juste au-dessus de lui ; le pomodoro alterne tout seul travail et pause, avec un son et un petit mot à chaque changement.
-- **Garder l'historique** de vos conversations, ouvert par le bouton horloge de sa bulle.
-- **Se souvenir de toi** : ton prénom, tes goûts, tes projets… Pom les retient d'une conversation à l'autre (fichier `~/.claude/compagnon-chat/memoire.md`). Dis-lui « oublie ça » pour qu'il l'efface ; clic droit sur Pom › « Ce que Pom sait de toi » pour lire ou corriger sa mémoire, ou l'effacer.
-- **Changer de tête** : plusieurs personnages, styles et couleurs (clic droit sur Pom).
-- **Vivre sa vie** : ses yeux suivent la souris, il réagit quand on le touche, et s'endort quand rien ne se passe.
-- **Se mettre à jour** tout seul (voir plus bas).
-- **Se lancer au démarrage** de l'ordinateur, si tu veux, et se cacher d'un raccourci (Ctrl + M).
+- **Suivre Claude Code** : il tape sur son ordinateur quand Claude travaille, lève la main quand Claude attend ta réponse, et te prévient quand c'est fini.
+- **Montrer la dernière réponse** dans une bulle, sans ouvrir Claude.
+- **Discuter avec toi** ou **envoyer une demande à Claude Code**, en tapant ou à la voix.
+- **Répondre à « Hey Pom »** : dis « Hey Pom » suivi de ta question, il t'écoute et te répond. Un court calibrage lui apprend ta voix.
+- **Regarder ton écran** pour répondre à une question sur ce que tu vois.
+- **Retoucher le texte sélectionné**, partout sur le Mac : le corriger, le reformuler ou l'expliquer.
+- **Lancer un minuteur, un chrono ou un pomodoro** : « lance un minuteur de 10 min », « un pomodoro de 50 min avec 10 min de pause ».
+- **Garder l'historique** de vos conversations.
+- **Se souvenir de toi** d'une conversation à l'autre : ton prénom, tes goûts, tes projets. Tu peux lire, corriger ou effacer sa mémoire.
+- **Changer de tête** : plusieurs personnages, styles et couleurs.
 
 ## Installer
 
@@ -34,6 +32,7 @@ Le script construit l'app dans `~/Applications/Compagnon.app`, installe un hook 
 | Ctrl + I | parler à Pom (Chat) |
 | Ctrl + U | envoyer une demande à Claude Code |
 | Ctrl + Option + I | Pom regarde ton écran pour répondre |
+| Ctrl + Option + M | activer / désactiver le micro (« Hey Pom ») |
 | Ctrl + M | masquer / afficher Pom |
 
 Sélectionne du texte n'importe où : une petite bulle de Pom apparaît au-dessus, au milieu de la sélection, pour le **corriger**, le **reformuler** ou l'**expliquer**. Pour ça, autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Accessibilité.
