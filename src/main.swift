@@ -2150,6 +2150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hey.state = heyPomOn ? .on : .off
         hey.toolTip = "Pom écoute en continu (point orange du micro) et répond quand tu dis « Hey Pom » suivi de ta question."
         menu.addItem(hey)
+        let calib = NSMenuItem(title: wakeWord.calibrated ? "Refaire le calibrage de « Hey Pomme »…" : "Calibrer « Hey Pomme »…",
+                               action: #selector(showCalibration), keyEquivalent: "")
+        calib.target = self
+        calib.toolTip = "Dis « Hey Pomme » six fois : Pom reconnaît ensuite le mot au son, sans attendre la transcription."
+        menu.addItem(calib)
         addMemoryItems(to: menu)
         panel.ignoresMouseEvents = false
         NSMenu.popUpContextMenu(menu, with: event, for: touch)
@@ -2640,6 +2645,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.submit(q)
         }
         if heyPomOn { wakeWord.start() }
+        // « Hey Pom » déjà allumé, mais jamais calibré : on le propose une fois.
+        if heyPomOn, !wakeWord.calibrated, !UserDefaults.standard.bool(forKey: "heyPomCalibOffered") {
+            UserDefaults.standard.set(true, forKey: "heyPomCalibOffered")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.showCalibration() }
+        }
         LiveContext.shared.requestAccess()
         setupTimers()
     }
@@ -2648,14 +2658,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let on = !heyPomOn
         UserDefaults.standard.set(on, forKey: "heyPom")
         if on {
+            if !wakeWord.calibrated {
+                // Premier réglage : Pom apprend d'abord comment sonne « Hey Pomme ».
+                UserDefaults.standard.set(true, forKey: "heyPomCalibOffered")
+                showCalibration()
+                return
+            }
             wakeWord.start()
-            say("Dis « Hey Pom » pour me parler", for: 4)
+            say("Dis « Hey Pomme » pour me parler", for: 4)
         } else {
             wakeWord.stop()
             voiceTurn = false
             say("Je n'écoute plus · Ctrl+Option+M pour me rallumer", for: 3)
         }
     }
+    var calibWindow: NSWindow?
+    var calibModel: WakeCalibrationModel?
+    var calibClosing: NSObjectProtocol?
+
+    /// Calibrage de « Hey Pomme » : l'écoute habituelle se met en pause le temps d'enregistrer.
+    @objc func showCalibration() {
+        closeInput()
+        if calibWindow == nil {
+            let model = WakeCalibrationModel()
+            model.onSaved = { [weak self] in self?.wakeWord.reloadCalibration() }
+            model.onClose = { [weak self] in self?.calibWindow?.close() }
+            let host = NSHostingView(rootView: WakeCalibrationView(model: model))
+            let win = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                               styleMask: [.titled, .closable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
+            win.titlebarAppearsTransparent = true
+            win.titleVisibility = .hidden
+            win.isMovableByWindowBackground = true
+            win.isReleasedWhenClosed = false
+            win.contentView = host
+            win.center()
+            calibClosing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.calibrationClosed() }
+            }
+            calibWindow = win
+            calibModel = model
+        }
+        if calibWindow?.isVisible != true {
+            wakeWord.stop()
+            calibModel?.reset()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        calibWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func calibrationClosed() {
+        let finished = calibModel?.phase == .done
+        calibModel?.stopMic()
+        // « Hey Pom » allumé pendant ce calibrage (ou déjà allumé) : on reprend l'écoute.
+        if finished && !heyPomOn { UserDefaults.standard.set(true, forKey: "heyPom") }
+        guard heyPomOn else { return }
+        wakeWord.start()
+        if finished {
+            hopOnce()
+            say("Dis « Hey Pomme » : je t'écoute", for: 4)
+        }
+    }
+
     let pomChat = PomChat()
     lazy var timers = PomTimers(mood: mood)
 
@@ -3159,6 +3223,12 @@ enum WakeLog {
 
 final class WakeWord {
     private let engine = AVAudioEngine()
+    /// Reconnaît « Hey Pomme » au son, d'après le calibrage, sans attendre la transcription.
+    private let spotter = WakeSpotter()
+    /// Un calibrage existe : Pom réagit au son de « Hey Pomme ».
+    var calibrated: Bool { spotter.enabled }
+    /// À appeler après un nouveau calibrage (ou s'il a été effacé).
+    func reloadCalibration() { spotter.reload() }
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-FR"))
@@ -3214,12 +3284,13 @@ final class WakeWord {
     }
 
     private static let wake = try! NSRegularExpression(
-        pattern: "\\b(hey|hé|he|eh|é|et|ok|allô|allo|hep|ey|ay|a)[ ,-]*(pom|pomme|pommes|paume|pome|pomm|bom|bomme|paul|pol|pum|pomp|pon)\\b[ ,.!?]*",
+        pattern: "\\b((hey|hé|he|eh|é|et|ok|allô|allo|hep|ey|ay|a|hel|haie|hais)[ ,-]*(pom|pomme|pommes|paume|paumes|pome|pomm|pommé|bom|bomme|paul|pol|pum|pomp|pon|ponne)|épomme|épaume|hépomme|éppomme|aipomme)\\b[ ,.!?]*",
         options: [.caseInsensitive])
 
     func start() {
         guard !running else { return }
         running = true
+        spotter.onWake = { [weak self] in self?.spotted() }
         SFSpeechRecognizer.requestAuthorization { status in
             DispatchQueue.main.async {
                 guard status == .authorized, self.running else { self.running = false; return }
@@ -3261,6 +3332,7 @@ final class WakeWord {
                 guard let self else { return }
                 self.tapLock.lock(); let r = self.liveRequest; let on = self.levelOn; self.tapLock.unlock()
                 r?.append(buffer)
+                self.spotter.feed(buffer)
                 if on, let ch = buffer.floatChannelData?[0], buffer.frameLength > 0, Date().timeIntervalSince(self.lastLevelAt) > 0.08 {
                     self.lastLevelAt = Date()
                     var sum: Float = 0
@@ -3302,6 +3374,8 @@ final class WakeWord {
         wakeWords = 0
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
+        // Filet de secours : on aide la transcription à reconnaître le nom de Pom.
+        req.contextualStrings = ["Hey Pomme", "Hé Pomme", "Pomme", "Hey Pom", "Pom"]
         if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
         request = req
         guard startMic() else { WakeLog.write("micro indisponible"); retryLater(); return }
@@ -3382,6 +3456,20 @@ final class WakeWord {
         after = after.trimmingCharacters(in: .whitespaces)
         question = freshTask && !earlier.isEmpty ? (after.isEmpty ? earlier : earlier + " " + after) : after
         onPartial?(question)
+        armSilence()
+    }
+
+    /// « Hey Pomme » reconnu au son : on n'attend pas la transcription, tout ce qui suit est la question.
+    private func spotted() {
+        guard running, !heardWake else { return }
+        restartWork?.cancel()
+        heardWake = true
+        followUp = false
+        question = ""
+        listening(true)
+        WakeLog.write("« Hey Pomme » reconnu au son")
+        onWake?()
+        begin(afterWake: true)
         armSilence()
     }
 
