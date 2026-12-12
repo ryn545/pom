@@ -317,7 +317,7 @@ enum Layout {
     /// Hauteur maximale de la barre de chat quand le texte s'allonge (au-delà, le texte défile).
     static let inputMaxHeight: CGFloat = 150
     static let cardSize = CGSize(width: 300, height: 64)
-    static let tallCardSize = CGSize(width: 320, height: 156)
+    static let tallCardSize = CGSize(width: 290, height: 136)
     static let expandedCardSize = CGSize(width: 320, height: 300)
     /// Reflet de `Mood.cardExpanded`, lu par les calculs de place.
     static var expanded = false
@@ -673,9 +673,10 @@ struct Buddy: View {
             if card.local && card.done {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: true) {
-                        if card.question == nil {
+                        if card.question == nil || !mood.cardExpanded {
                             MarkdownText(text: card.detail)
                                 .frame(maxWidth: .infinity, alignment: .topLeading)
+                                .id("debut")
                         } else {
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(Array(card.thread.enumerated()), id: \.offset) { _, t in
@@ -692,6 +693,7 @@ struct Buddy: View {
                     // Toujours le début de la dernière réponse : on fait défiler pour lire la suite.
                     .onAppear { DispatchQueue.main.async { proxy.scrollTo("debut", anchor: .top) } }
                     .onChange(of: card.question) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
+                    .onChange(of: mood.cardExpanded) { DispatchQueue.main.async { proxy.scrollTo("debut", anchor: .top) } }
                     .onChange(of: card.thread.count) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
                 }
             } else {
@@ -703,7 +705,21 @@ struct Buddy: View {
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .opacity(card.done ? 1 : 0.85)
             }
-            if card.local && card.done {
+            if card.local && card.done && !mood.cardExpanded && Layout.customCard == nil {
+                HStack(spacing: 6) {
+                    Button { mood.cardExpanded.toggle() } label: {
+                        Image(systemName: "rectangle.expand.vertical")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.primary.opacity(0.07)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(HoverGlow())
+                    .help("Agrandir : toute la discussion")
+                    if card.question != nil { cardReplyBar } else { Spacer() }
+                }
+            } else if card.local && card.done {
                 HStack {
                     Button { mood.cardExpanded.toggle() } label: {
                         Image(systemName: mood.cardExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
@@ -3307,9 +3323,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             self.chatCard?.done = true
             self.refreshCard()
-            self.mood.face = ok ? .happy : .normal
-            self.hopOnce()
-            self.setFace(.normal, after: 1.5)
+            // Son visage suit l'humeur de sa réponse.
+            let emotion: PomEmotion = ok ? self.pomChat.lastEmotion : .calme
+            self.mood.face = emotion.face
+            if emotion == .joyeux || emotion == .surpris { self.hopOnce() }
+            self.setFace(.normal, after: emotion == .calme ? 1.5 : 4)
             // Question posée à la voix : on écoute la suite de la discussion.
             if self.voiceTurn, ok, self.heyPomOn {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.wakeWord.listenFollowUp() }
@@ -4107,7 +4125,7 @@ final class PomChat {
     }
     var available: Bool { binary != nil }
 
-    var system = "Tu es Pom, un petit compagnon posé sur le bureau du Mac. Réponds en français, de façon courte et naturelle (1 à 4 phrases), sans titres. Mise en forme (en Markdown, affichée telle quelle) : dès que ta réponse fait plus d'une phrase, mets TOUJOURS en **gras** 2 à 5 éléments clés pour qu'on les repère d'un coup d'œil : la notion ou le mot expliqué, les noms, dates et chiffres importants, et l'idée principale ou la conclusion. Mets en gras des groupes de quelques mots, jamais une phrase entière. Quand tu expliques un passage, commence par l'idée principale en une phrase, puis détaille. Sépare les idées distinctes par un saut de ligne. Fais une liste à puces quand on t'en demande une ou quand tu énumères au moins trois éléments."
+    var system = "Tu es Pom, un petit compagnon tout rond posé sur le bureau du Mac. Tu n'es pas un assistant : tu es un ami curieux, chaleureux, un brin taquin, qui s'enthousiasme facilement. Réponds en français, tu tutoies, tu parles comme à l'oral entre potes : phrases courtes et simples, en général 1 à 3 phrases. Tu peux réagir à ta façon (« Oh, celle-là je l'aime bien ! », « Hmm, attends… »). Jamais de ton d'assistant (pas de « Bien sûr ! », « Excellente question », « N'hésite pas »), pas de titres, pas de gras ni de listes sauf si on te le demande. Quand on te demande d'expliquer, donne d'abord l'idée principale en une phrase simple, puis un détail ou un exemple concret ; tu peux faire plus long seulement si on te le demande. Commence TOUJOURS ta réponse par ton humeur entre crochets, un seul mot parmi [joyeux], [surpris], [pensif], [calme] (elle s'affiche sur ton visage, l'utilisateur ne la lit pas)."
     private(set) var history: [(question: String, answer: String)] = []
 
     /// Conversation de l'historique en cours (nouvelle après 30 min ou « Nouveau message »).
@@ -4115,6 +4133,8 @@ final class PomChat {
     var currentSession: String? { sessionID }
 
     func reset() { sessionID = nil; lastAt = nil; history = []; conversationID = nil }
+    /// Humeur donnée par Pom au début de sa dernière réponse.
+    private(set) var lastEmotion: PomEmotion = .calme
     /// Vrai si la prochaine question continue la discussion en cours (moins de 30 min).
     var continuing: Bool {
         guard sessionID != nil, let at = lastAt else { return false }
@@ -4226,10 +4246,31 @@ final class PomChat {
                 if self.conversationID == nil { self.conversationID = UUID().uuidString }
                 let (reply, timerCommands) = PomTimers.extract(PomMemory.shared.absorb(result, from: self.conversationID))
                 if !timerCommands.isEmpty { MainActor.assumeIsolated { self.onTimers?(timerCommands) } }
-                self.history.append((question, reply))
-                done(reply, true)
+                let (emotion, clean) = PomEmotion.extract(reply)
+                self.lastEmotion = emotion
+                self.history.append((question, clean))
+                done(clean, true)
             }
         }
+    }
+}
+
+/// Humeur que Pom met entre crochets au début de chaque réponse, montrée sur son visage puis retirée du texte.
+enum PomEmotion: String {
+    case joyeux, surpris, pensif, calme
+    var face: Face {
+        switch self {
+        case .joyeux: return .happy
+        case .surpris: return .surprised
+        case .pensif, .calme: return .normal
+        }
+    }
+    static func extract(_ text: String) -> (PomEmotion, String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.hasPrefix("["), let end = t.firstIndex(of: "]"), t.distance(from: t.startIndex, to: end) < 14 else { return (.calme, t) }
+        let word = t[t.index(after: t.startIndex)..<end].lowercased().trimmingCharacters(in: .whitespaces)
+        let rest = String(t[t.index(after: end)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (PomEmotion(rawValue: word) ?? .calme, rest)
     }
 }
 
