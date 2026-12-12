@@ -3450,10 +3450,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// Champ en cours d'écriture : curseur et défilement à la fin, pour voir la fin du texte (dictée comprise).
-    func scrollFieldToEnd() {
-        guard let tv = panel.firstResponder as? NSTextView else { return }
-        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
-        tv.scrollRangeToVisible(tv.selectedRange())
+    /// Le champ recréé prend le focus avec tout son texte sélectionné : la lettre suivante l'effacerait.
+    /// On attend qu'il soit vraiment actif, puis on pose le curseur à la fin.
+    func scrollFieldToEnd(tries: Int = 12) {
+        let len = (mood.draft as NSString).length
+        if let tv = panel.firstResponder as? NSTextView, tv.window != nil, (tv.string as NSString).length == len {
+            tv.setSelectedRange(NSRange(location: len, length: 0))
+            tv.scrollRangeToVisible(tv.selectedRange())
+            // Filet : si macOS resélectionne tout juste après, on remet le curseur à la fin.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                if len > 0, let t = self.panel.firstResponder as? NSTextView, t.selectedRange().length == (t.string as NSString).length {
+                    t.setSelectedRange(NSRange(location: (t.string as NSString).length, length: 0))
+                }
+            }
+        } else if tries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { self.scrollFieldToEnd(tries: tries - 1) }
+        }
     }
 
     func hopOnce() {
