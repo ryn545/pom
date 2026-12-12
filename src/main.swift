@@ -562,12 +562,13 @@ struct Buddy: View {
             Button { mood.onQuickMic?() } label: {
                 Image(systemName: "waveform")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(mood.listening ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color.secondary)
+                    .symbolEffect(.variableColor.iterative, isActive: mood.listening)
                     .frame(width: 22, height: 22)
                     .contentShape(Circle())
             }
             .buttonStyle(HoverGlow())
-            .help("Dicter un message")
+            .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
             Button(action: sendCardReply) {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 11, weight: .bold))
@@ -1713,6 +1714,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         mood.onQuickMic = { [weak self] in
             guard let self else { return }
+            // Discussion en cours dans la bulle (barre de chat fermée) : on dicte dans la barre de la bulle.
+            if !self.mood.inputOpen, self.mood.card?.question != nil { self.toggleDictation(intoCard: true); return }
             self.mood.target = self.lastTarget ?? .chat
             self.toggleDictation()
         }
@@ -3336,12 +3339,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    func toggleDictation() {
+    func toggleDictation(intoCard: Bool = false) {
         if mood.listening { dictation.stop(); return }
         wakeWord.stop()
-        let before = mood.draft.trimmingCharacters(in: .whitespaces)
+        let before = (intoCard ? mood.cardDraft : mood.draft).trimmingCharacters(in: .whitespaces)
         dictation.onText = { [weak self] heard in
-            self?.mood.draft = before.isEmpty ? heard : before + " " + heard
+            let text = before.isEmpty ? heard : before + " " + heard
+            if intoCard { self?.mood.cardDraft = text } else { self?.mood.draft = text }
         }
         dictation.onState = { [weak self] on in
             guard let self else { return }
