@@ -578,15 +578,16 @@ struct Buddy: View {
                                     pomBubble(t.a)
                                 }
                                 userBubble(card.question ?? "")
-                                pomBubble(card.detail)
-                                Color.clear.frame(height: 1).id("bas")
+                                pomBubble(card.detail).id("debut")
                             }
                             .padding(.vertical, 4)
                         }
                     }
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .onAppear { DispatchQueue.main.async { proxy.scrollTo("bas", anchor: .bottom) } }
-                    .onChange(of: card.detail) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("bas", anchor: .bottom) } } }
+                    // Toujours le début de la dernière réponse : on fait défiler pour lire la suite.
+                    .onAppear { DispatchQueue.main.async { proxy.scrollTo("debut", anchor: .top) } }
+                    .onChange(of: card.question) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
+                    .onChange(of: card.thread.count) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
                 }
             } else {
                 Text(card.detail)
