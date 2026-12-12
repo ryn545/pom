@@ -150,6 +150,7 @@ final class Mood: ObservableObject {
     /// Barre de réponse dans la bulle (discussion déjà commencée) : prendre le clavier, puis envoyer.
     var onFocusCardReply: (() -> Void)?
     var onCardReply: ((String) -> Void)?
+    var onFieldToEnd: (() -> Void)?
     @Published var cardDraft = ""
     /// Hauteur réelle de la barre de chat (elle grandit quand le texte passe à la ligne).
     @Published var inputHeight: CGFloat = Layout.inputSize.height
@@ -343,6 +344,46 @@ enum Layout {
 }
 
 /// Bouton qui s'illumine un peu au survol de la souris.
+/// Barre de chat : [boutons gauche] [texte] [boutons droite] sur une ligne ;
+/// dès que le texte passe à la ligne, il prend toute la largeur et les boutons passent dessous.
+struct ChatBarLayout: SwiftUI.Layout {
+    var expanded: Bool
+    var spacing: CGFloat = 8
+
+    private func measure(_ width: CGFloat, _ sv: Subviews) -> (expanded: Bool, left: CGSize, right: CGSize, rowField: CGFloat) {
+        let left = sv[0].sizeThatFits(.unspecified), right = sv[2].sizeThatFits(.unspecified)
+        return (expanded, left, right, max(40, width - left.width - right.width - 2 * spacing))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews sv: Subviews, cache: inout ()) -> CGSize {
+        let w = proposal.width ?? 340
+        let m = measure(w, sv)
+        let bar = max(m.left.height, m.right.height)
+        if m.expanded {
+            let fh = sv[1].sizeThatFits(ProposedViewSize(width: w - 8, height: nil)).height
+            return CGSize(width: w, height: fh + 6 + bar)
+        }
+        let fh = sv[1].sizeThatFits(ProposedViewSize(width: m.rowField, height: nil)).height
+        return CGSize(width: w, height: max(bar, fh))
+    }
+
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews sv: Subviews, cache: inout ()) {
+        let m = measure(b.width, sv)
+        if m.expanded {
+            let fh = sv[1].sizeThatFits(ProposedViewSize(width: b.width - 8, height: nil)).height
+            sv[1].place(at: CGPoint(x: b.minX + 4, y: b.minY), proposal: ProposedViewSize(width: b.width - 8, height: fh))
+            sv[0].place(at: CGPoint(x: b.minX, y: b.maxY), anchor: .bottomLeading, proposal: .unspecified)
+            sv[2].place(at: CGPoint(x: b.maxX, y: b.maxY), anchor: .bottomTrailing, proposal: .unspecified)
+        } else {
+            sv[0].place(at: CGPoint(x: b.minX, y: b.maxY), anchor: .bottomLeading, proposal: .unspecified)
+            sv[2].place(at: CGPoint(x: b.maxX, y: b.maxY), anchor: .bottomTrailing, proposal: .unspecified)
+            let fh = sv[1].sizeThatFits(ProposedViewSize(width: m.rowField, height: nil)).height
+            sv[1].place(at: CGPoint(x: b.minX + m.left.width + spacing, y: b.midY), anchor: .leading,
+                        proposal: ProposedViewSize(width: m.rowField, height: fh))
+        }
+    }
+}
+
 struct HoverGlow: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { GlowBody(configuration: configuration) }
     private struct GlowBody: View {
@@ -958,49 +999,62 @@ struct Buddy: View {
         .buttonStyle(HoverGlow())
     }
 
+    @State private var barLeftW: CGFloat = 50
+    @State private var barRightW: CGFloat = 120
+    /// Texte trop long pour tenir sur la ligne des boutons : il prend toute la largeur, boutons dessous.
+    private var barExpanded: Bool {
+        let avail = Layout.inputSize.width - 12 - barLeftW - barRightW - 16
+        let font = NSFont.systemFont(ofSize: 13).fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 13) }
+            ?? NSFont.systemFont(ofSize: 13)
+        return mood.draft.contains("\n") || (mood.draft as NSString).size(withAttributes: [.font: font]).width > avail - 6
+    }
+
     private var inputBubble: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Button { mood.target = nil } label: {
-                Image(systemName: mood.target == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.primary.opacity(0.85))
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.primary.opacity(0.14)))
-            }
-            .buttonStyle(HoverGlow())
-            .help("Changer entre Code et Chat")
-            Button { mood.onHistory?() } label: {
-                Image(systemName: "clock")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.primary.opacity(0.85))
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(Color.primary.opacity(0.14)))
-            }
-            .buttonStyle(HoverGlow())
-            .help("Conversations passées")
-            if mood.target != nil {
-                ForEach(mood.attachments.prefix(3)) { a in
-                    Button { mood.attachments.removeAll { $0.id == a.id } } label: {
-                        Image(nsImage: a.thumb)
-                            .resizable().aspectRatio(contentMode: .fill)
-                            .frame(width: 24, height: 24)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay {
-                                if a.isVideo {
-                                    Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
-                                        .foregroundStyle(.white).shadow(radius: 1.5)
+        ChatBarLayout(expanded: barExpanded, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
+                Button { mood.target = nil } label: {
+                    Image(systemName: mood.target == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.primary.opacity(0.14)))
+                }
+                .buttonStyle(HoverGlow())
+                .help("Changer entre Code et Chat")
+                Button { mood.onHistory?() } label: {
+                    Image(systemName: "clock")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.primary.opacity(0.14)))
+                }
+                .buttonStyle(HoverGlow())
+                .help("Conversations passées")
+                if mood.target != nil {
+                    ForEach(mood.attachments.prefix(3)) { a in
+                        Button { mood.attachments.removeAll { $0.id == a.id } } label: {
+                            Image(nsImage: a.thumb)
+                                .resizable().aspectRatio(contentMode: .fill)
+                                .frame(width: 24, height: 24)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay {
+                                    if a.isVideo {
+                                        Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(.white).shadow(radius: 1.5)
+                                    }
                                 }
-                            }
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.white.opacity(0.7), lineWidth: 0.5))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.white.opacity(0.7), lineWidth: 0.5))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Retirer")
                     }
-                    .buttonStyle(.plain)
-                    .help("Retirer")
-                }
-                if mood.attachments.count > 3 {
-                    Text("+\(mood.attachments.count - 3)")
-                        .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.85))
+                    if mood.attachments.count > 3 {
+                        Text("+\(mood.attachments.count - 3)")
+                            .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.85))
+                    }
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barLeftW = $0 }
             TextField(!mood.attachments.isEmpty ? "Une question dessus ?" : mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, design: .rounded))
@@ -1010,49 +1064,55 @@ struct Buddy: View {
                 .focused($focused)
                 .onSubmit { send() }
                 .onExitCommand { mood.onCancel?() }
-            if mood.target != nil {
-                Button { mood.onAttach?() } label: {
-                    Image(systemName: "plus")
+                // Le champ ne se remet pas en forme seul quand la barre change : on le recrée, curseur à la fin.
+                .id(barExpanded)
+            HStack(alignment: .bottom, spacing: 8) {
+                if mood.target != nil {
+                    Button { mood.onAttach?() } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.primary.opacity(0.85))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.primary.opacity(0.14)))
+                    }
+                    .buttonStyle(HoverGlow())
+                    .help("Fichiers, photos, dossier, commandes slash, plug-ins")
+                }
+                if mood.target == .chat {
+                    Button { mood.lookScreen.toggle() } label: {
+                        Image(systemName: mood.lookScreen ? "eye.fill" : "eye")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(mood.lookScreen ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color.primary.opacity(0.85))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.primary.opacity(mood.lookScreen ? 0.2 : 0.14)))
+                            .animation(.easeInOut(duration: 0.2), value: mood.lookScreen)
+                    }
+                    .buttonStyle(HoverGlow())
+                    .help(mood.lookScreen ? "Pom regardera ton écran" : "Montrer l'écran à Pom")
+                }
+                Button { mood.onMic?() } label: {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(mood.listening ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color.primary.opacity(0.85))
+                        .symbolEffect(.variableColor.iterative, isActive: mood.listening)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.primary.opacity(mood.listening ? 0.2 : 0.14)))
+                }
+                .buttonStyle(HoverGlow())
+                .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
+                Button(action: send) {
+                    Image(systemName: "arrow.up")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .foregroundStyle(.white)
                         .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.primary.opacity(0.14)))
+                        .background(Circle().fill(mood.draft.trimmingCharacters(in: .whitespaces).isEmpty && mood.attachments.isEmpty
+                                                  ? Color.gray.opacity(0.75) : Color(red: 0.85, green: 0.47, blue: 0.34)))
                 }
                 .buttonStyle(HoverGlow())
-                .help("Fichiers, photos, dossier, commandes slash, plug-ins")
             }
-            if mood.target == .chat {
-                Button { mood.lookScreen.toggle() } label: {
-                    Image(systemName: mood.lookScreen ? "eye.fill" : "eye")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(mood.lookScreen ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color.primary.opacity(0.85))
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.primary.opacity(mood.lookScreen ? 0.2 : 0.14)))
-                        .animation(.easeInOut(duration: 0.2), value: mood.lookScreen)
-                }
-                .buttonStyle(HoverGlow())
-                .help(mood.lookScreen ? "Pom regardera ton écran" : "Montrer l'écran à Pom")
-            }
-            Button { mood.onMic?() } label: {
-                Image(systemName: "waveform")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(mood.listening ? Color(red: 0.85, green: 0.47, blue: 0.34) : Color.primary.opacity(0.85))
-                    .symbolEffect(.variableColor.iterative, isActive: mood.listening)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.primary.opacity(mood.listening ? 0.2 : 0.14)))
-            }
-            .buttonStyle(HoverGlow())
-            .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
-            Button(action: send) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(mood.draft.trimmingCharacters(in: .whitespaces).isEmpty && mood.attachments.isEmpty
-                                              ? Color.gray.opacity(0.75) : Color(red: 0.85, green: 0.47, blue: 0.34)))
-            }
-            .buttonStyle(HoverGlow())
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barRightW = $0 }
         }
+        .onChange(of: barExpanded) { DispatchQueue.main.async { focused = true; mood.onFieldToEnd?() } }
         .padding(.leading, 6).padding(.trailing, 6).padding(.vertical, 6)
         .frame(width: Layout.inputSize.width)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
@@ -1694,6 +1754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSApp.activate(ignoringOtherApps: true)
             self.panel.makeKey()
         }
+        mood.onFieldToEnd = { [weak self] in self?.scrollFieldToEnd() }
         mood.onCardReply = { [weak self] text in
             guard let self else { return }
             self.mood.target = .chat
