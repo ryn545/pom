@@ -147,6 +147,10 @@ final class Mood: ObservableObject {
     var onCloseCard: (() -> Void)?
     var onNewMessage: (() -> Void)?
     var onOpenInClaude: (() -> Void)?
+    /// Barre de réponse dans la bulle (discussion déjà commencée) : prendre le clavier, puis envoyer.
+    var onFocusCardReply: (() -> Void)?
+    var onCardReply: ((String) -> Void)?
+    @Published var cardDraft = ""
     var onFitCard: (() -> Void)?
     var onPinCard: (() -> Void)?
     /// La liste des conversations passées (bouton horloge).
@@ -317,7 +321,10 @@ enum Layout {
     static let minCardSize = CGSize(width: 240, height: 110)
     static func cardSize(_ c: Card?) -> CGSize {
         if let r = customCard { return r.size }
-        return c?.local == true && c?.done == true ? (expanded ? expandedCardSize : tallCardSize) : cardSize
+        guard c?.local == true && c?.done == true else { return cardSize }
+        let base = expanded ? expandedCardSize : tallCardSize
+        // Discussion en cours : un peu plus haute, pour la barre de réponse.
+        return c?.question != nil ? CGSize(width: base.width, height: base.height + 38) : base
     }
     /// Décalage de la carte, plus haute que la bulle de saisie.
     static func cardLift(_ c: Card?) -> CGFloat { (cardSize(c).height - inputSize.height) / 2 }
@@ -354,6 +361,7 @@ struct Buddy: View {
     @State private var zFloat = false
     @State private var resizeStart: CGRect?
     @FocusState private var focused: Bool
+    @FocusState private var replyFocused: Bool
 
     var body: some View {
         ZStack {
@@ -541,6 +549,52 @@ struct Buddy: View {
         .onExitCommand { mood.onCancel?() }
     }
 
+    /// Discussion en cours : on répond directement dans la bulle, sans rouvrir la barre de chat.
+    private var cardReplyBar: some View {
+        HStack(spacing: 6) {
+            TextField("Répondre à Pom…", text: $mood.cardDraft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13, design: .rounded))
+                .lineLimit(1...4)
+                .focused($replyFocused)
+                .onSubmit(sendCardReply)
+                .onExitCommand { replyFocused = false }
+            Button { mood.onQuickMic?() } label: {
+                Image(systemName: "waveform")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(HoverGlow())
+            .help("Dicter un message")
+            Button(action: sendCardReply) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(mood.cardDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                              ? Color.gray.opacity(0.6) : Color.accentColor))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(HoverGlow())
+            .help("Envoyer")
+        }
+        .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .onTapGesture { mood.onFocusCardReply?(); DispatchQueue.main.async { replyFocused = true } }
+        .padding(.top, 4)
+    }
+
+    private func sendCardReply() {
+        let t = mood.cardDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        mood.cardDraft = ""
+        replyFocused = false
+        mood.onCardReply?(t)
+    }
+
     private func cardView(_ card: Card) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -634,17 +688,20 @@ struct Buddy: View {
                     }
                     .buttonStyle(HoverGlow())
                     .help("Ouvrir cette conversation dans la fenêtre Claude")
-                    Button { mood.onOpenLink?() } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(Color.accentColor))
-                            .contentShape(Circle())
+                    if card.question == nil {
+                        Button { mood.onOpenLink?() } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(Color.accentColor))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(HoverGlow())
+                        .help("Répondre à Pom")
                     }
-                    .buttonStyle(HoverGlow())
-                    .help("Répondre à Pom")
                 }
+                if card.question != nil { cardReplyBar }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
@@ -1618,6 +1675,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mood.onMic = { [weak self] in self?.toggleDictation() }
         mood.onCloseCard = { [weak self] in self?.closeCard() }
         mood.onOpenInClaude = { [weak self] in self?.openInClaude() }
+        mood.onFocusCardReply = { [weak self] in
+            guard let self else { return }
+            self.panel.allowKey = true
+            NSApp.activate(ignoringOtherApps: true)
+            self.panel.makeKey()
+        }
+        mood.onCardReply = { [weak self] text in
+            guard let self else { return }
+            self.mood.target = .chat
+            self.submit(text)
+            if !self.mood.inputOpen { self.mood.target = nil }
+        }
         mood.onFitCard = { [weak self] in self?.fitCardToText() }
         mood.onHistory = { [weak self] in self?.openHistory() }
         mood.onCloseHistory = { [weak self] in self?.closeHistory() }
