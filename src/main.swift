@@ -1466,7 +1466,7 @@ final class TouchView: NSView {
 // MARK: - App
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     /// L'icône de la barre des menus : la silhouette de Pom (corps arrondi, bras, pattes),
     /// yeux et bouche neutre découpés. En gabarit, elle suit le clair et le sombre.
     static func pomMenuIcon() -> NSImage {
@@ -1704,11 +1704,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let gal = NSMenuItem(title: "Choisir un personnage…", action: #selector(showGallery), keyEquivalent: "")
         gal.target = self
         menu.addItem(gal)
+        addVoiceItems(to: menu)
         addMemoryItems(to: menu, live: false)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quitter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
         claudeBand.start()
+    }
+
+    /// Micro (« Hey Pomme ») et calibrage, dans le menu de la barre des menus.
+    /// Leurs titres suivent l'état du micro à chaque ouverture (validateMenuItem).
+    func addVoiceItems(to menu: NSMenu) {
+        menu.addItem(.separator())
+        let mic = NSMenuItem(title: "Activer le micro", action: #selector(toggleHeyPom), keyEquivalent: "m")
+        mic.keyEquivalentModifierMask = [.control, .option]
+        mic.target = self
+        mic.toolTip = "Pom écoute en continu (point orange du micro) et répond quand tu dis « Hey Pomme » suivi de ta question."
+        menu.addItem(mic)
+        let calib = NSMenuItem(title: "Calibrer Pom…", action: #selector(showCalibration), keyEquivalent: "")
+        calib.target = self
+        calib.toolTip = "Dis « Hey Pomme », puis cinq vraies questions : Pom reconnaît ensuite le mot au son."
+        menu.addItem(calib)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleHeyPom), item.menu === statusItem?.menu {
+            item.title = heyPomOn ? "Désactiver le micro" : "Activer le micro"
+            item.image = NSImage(systemSymbolName: heyPomOn ? "mic.slash" : "mic", accessibilityDescription: nil)
+        } else if item.action == #selector(showCalibration), item.menu === statusItem?.menu {
+            item.title = wakeWord.calibrated ? "Recalibrer Pom…" : "Calibrer Pom…"
+            item.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
+        }
+        return true
     }
 
     /// « Ce que Pom sait de toi » et « Effacer sa mémoire ».
@@ -2267,7 +2294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let calib = NSMenuItem(title: wakeWord.calibrated ? "Refaire le calibrage de « Hey Pomme »…" : "Calibrer « Hey Pomme »…",
                                action: #selector(showCalibration), keyEquivalent: "")
         calib.target = self
-        calib.toolTip = "Dis « Hey Pomme » six fois : Pom reconnaît ensuite le mot au son, sans attendre la transcription."
+        calib.toolTip = "Dis « Hey Pomme », puis cinq vraies questions : Pom reconnaît ensuite le mot au son, sans attendre la transcription."
         menu.addItem(calib)
         addMemoryItems(to: menu)
         panel.ignoresMouseEvents = false
