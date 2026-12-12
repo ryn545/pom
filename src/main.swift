@@ -180,6 +180,11 @@ final class Mood: ObservableObject {
     // Placement des bulles pour rester dans l'écran.
     @Published var speechShift: CGFloat = 0
     @Published var speechBelow = false
+    /// Ce que Pom entend pendant qu'on lui parle, et la place de la barre qui l'affiche (coordonnées SwiftUI).
+    @Published var heard: String?
+    @Published var heardFrame: CGRect?
+    /// Quand la carte est au-dessus de Pom, elle monte d'autant pour laisser la place à la barre dessous.
+    @Published var heardLift: CGFloat = 0
     @Published var inputShift: CGFloat = 0
     @Published var inputAbove = false
     @Published var attention = false
@@ -320,7 +325,7 @@ enum Layout {
     @MainActor static func cardFrame(_ m: Mood) -> CGRect {
         if let r = m.cardFrame { return r }
         let s = cardSize(m.card)
-        let cy = m.inputAbove ? aboveY(m.skin) - cardLift(m.card) : belowY(m.skin) + cardLift(m.card)
+        let cy = m.inputAbove ? aboveY(m.skin) - cardLift(m.card) - m.heardLift : belowY(m.skin) + cardLift(m.card)
         return CGRect(x: bodyCenter.x + m.inputShift - s.width / 2, y: cy - s.height / 2, width: s.width, height: s.height)
     }
     static let speechFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -389,6 +394,14 @@ struct Buddy: View {
                 ListenBar(level: mood.micLevel) { mood.onCancelListen?() }
                     .position(x: Layout.bodyCenter.x + mood.speechShift, y: Layout.listenY(mood))
                     .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if let t = mood.heard, let r = mood.heardFrame {
+                HeardBar(text: t)
+                    .frame(width: r.width, height: r.height)
+                    .position(x: r.midX, y: r.midY)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
 
             if let t = mood.timer {
@@ -1302,6 +1315,42 @@ struct ListenBar: View {
     }
 }
 
+/// Ce que Pom entend, au fil de la phrase : largeur fixe, le texte passe à la ligne
+/// et défile s'il n'y a plus de place pour grandir.
+struct HeardBar: View {
+    let text: String
+    static let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+    static let padH: CGFloat = 12, padV: CGFloat = 8
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                Text(text)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Self.padH).padding(.vertical, Self.padV)
+                    .id("fin")
+            }
+            .onAppear { proxy.scrollTo("fin", anchor: .bottom) }
+            .onChange(of: text) { _ in proxy.scrollTo("fin", anchor: .bottom) }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+    }
+
+    /// Hauteur du texte pour une largeur de barre donnée.
+    static func height(_ text: String, width: CGFloat) -> CGFloat {
+        let r = NSAttributedString(string: text, attributes: [.font: font])
+            .boundingRect(with: NSSize(width: width - padH * 2, height: .greatestFiniteMagnitude),
+                          options: [.usesLineFragmentOrigin, .usesFontLeading])
+        return ceil(r.height) + padV * 2 + 2
+    }
+}
+
 /// Lumière blanche et douce derrière Pom quand il écoute : elle respire lentement, et une onde part à l'allumage.
 struct WakeGlow: View {
     let size: CGFloat
@@ -1982,11 +2031,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if sShift != mood.speechShift { mood.speechShift = sShift }
         }
 
+        placeHeard()
+
         // Minuteur : décalé pour rester dans l'écran.
         if let t = mood.timer {
             let tShift = shift(halfWidth: TimerBar.width(t) / 2)
             if tShift != mood.timerShift { mood.timerShift = tShift }
         }
+    }
+
+    /// Barre de ce que Pom entend : juste sous la bulle de réponse, de la même largeur, toujours dans l'écran.
+    /// S'il manque de place dessous, elle passe au-dessus ; si elle est trop haute, son texte défile.
+    func placeHeard() {
+        guard let text = mood.heard else {
+            if mood.heardFrame != nil { mood.heardFrame = nil }
+            if mood.heardLift != 0 { mood.heardLift = 0 }
+            return
+        }
+        let f = panel.frame
+        let vf = (panel.screen ?? NSScreen.screens.first(where: { $0.frame.intersects(f) }) ?? NSScreen.main)?.visibleFrame ?? f
+        // Limites : l'écran visible et la fenêtre de Pom (coordonnées SwiftUI, y vers le bas).
+        let pad: CGFloat = 8, gap: CGFloat = 8
+        let loX = max(6, vf.minX - f.minX + pad), hiX = min(Layout.size.width - 6, vf.maxX - f.minX - pad)
+        let loY = max(6, f.maxY - vf.maxY + pad), hiY = min(Layout.size.height - 6, f.maxY - vf.minY - pad)
+        let hit = mood.skin.hit
+        let pomTop = Layout.bodyCenter.y - hit.height / 2 - mood.skin.topExtra - 4
+        let pomBottom = Layout.bodyCenter.y + hit.height / 2 + 4
+        // Ce sous quoi elle se place : la bulle de réponse (carte), sinon Pom lui-même.
+        let listenTop = Layout.listenY(mood) - Layout.listenSize.height / 2
+        let anchor: CGRect
+        var top: CGFloat
+        if mood.card != nil, mood.inputAbove, mood.cardFrame == nil {
+            // Carte au-dessus de Pom : la barre se glisse entre la carte et Pom, et la carte monte pour lui faire de la place.
+            let floorY = (mood.glowing ? listenTop : pomTop) - gap
+            var base = Layout.cardFrame(mood)
+            base.origin.y += mood.heardLift
+            let need = HeardBar.height(text, width: min(base.width, hiX - loX))
+            let lift = max(0, min(base.maxY + gap + need - floorY, base.minY - loY))
+            if abs(lift - mood.heardLift) > 0.5 { mood.heardLift = lift }
+            let card = base.offsetBy(dx: 0, dy: -lift)
+            let w = min(card.width, hiX - loX)
+            let x = min(max(card.minX, loX), hiX - w)
+            let y = card.maxY + gap
+            let r = CGRect(x: x, y: y, width: w, height: max(34, min(need, floorY - y))).integral
+            if r != mood.heardFrame { mood.heardFrame = r }
+            return
+        }
+        if mood.heardLift != 0 { mood.heardLift = 0 }
+        if mood.card != nil {
+            anchor = Layout.cardFrame(mood)
+            top = anchor.minY
+        } else {
+            let w = Layout.cardSize.width
+            anchor = CGRect(x: Layout.bodyCenter.x + mood.inputShift - w / 2, y: pomTop, width: w, height: pomBottom - pomTop)
+            top = pomTop
+            if mood.bubble != nil && !mood.speechBelow { top = min(top, Layout.aboveY(mood.skin) - 16) }
+            if mood.glowing { top = min(top, listenTop) }
+        }
+        let w = min(anchor.width, hiX - loX)
+        let x = min(max(anchor.minX, loX), hiX - w)
+        let need = HeardBar.height(text, width: w)
+        let roomBelow = hiY - (anchor.maxY + gap)
+        var r: CGRect
+        if roomBelow >= min(need, 64) {
+            r = CGRect(x: x, y: anchor.maxY + gap, width: w, height: min(need, roomBelow))
+        } else {
+            let h = min(need, max(34, top - gap - loY))
+            r = CGRect(x: x, y: max(loY, top - gap - h), width: w, height: h)
+        }
+        r = r.integral
+        if r != mood.heardFrame { mood.heardFrame = r }
     }
 
     /// Vrai si une session Claude Code travaille (fichier récent dans le dossier).
@@ -2144,11 +2258,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sizeMenu.addItem(reset)
         sizeItem.submenu = sizeMenu
         menu.addItem(sizeItem)
-        let hey = NSMenuItem(title: "Écouter « Hey Pom »", action: #selector(toggleHeyPom), keyEquivalent: "m")
+        let hey = NSMenuItem(title: "Écouter « Hey Pomme »", action: #selector(toggleHeyPom), keyEquivalent: "m")
         hey.keyEquivalentModifierMask = [.control, .option]
         hey.target = self
         hey.state = heyPomOn ? .on : .off
-        hey.toolTip = "Pom écoute en continu (point orange du micro) et répond quand tu dis « Hey Pom » suivi de ta question."
+        hey.toolTip = "Pom écoute en continu (point orange du micro) et répond quand tu dis « Hey Pomme » suivi de ta question."
         menu.addItem(hey)
         let calib = NSMenuItem(title: wakeWord.calibrated ? "Refaire le calibrage de « Hey Pomme »…" : "Calibrer « Hey Pomme »…",
                                action: #selector(showCalibration), keyEquivalent: "")
@@ -2619,17 +2733,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.mood.face = .happy
             self.say("Oui ? Je t'écoute…", for: 6)
         }
-        wakeWord.onListening = { [weak self] on in self?.mood.glowing = on }
+        wakeWord.onListening = { [weak self] on in
+            guard let self else { return }
+            self.mood.glowing = on
+            if !on { withAnimation(.easeOut(duration: 0.2)) { self.mood.heard = nil }; self.placeHeard() }
+        }
         wakeWord.onLevel = { [weak self] l in self?.mood.micLevel = l }
         mood.onCancelListen = { [weak self] in
             guard let self else { return }
             self.wakeWord.cancelListening()
             self.mood.bubble = nil
+            self.mood.heard = nil
+            self.placeHeard()
             self.voiceTurn = false
         }
         wakeWord.onPartial = { [weak self] text in
             guard let self, !text.isEmpty else { return }
-            self.say(text, for: 6)
+            if self.mood.bubble == "Oui ? Je t'écoute…" { self.mood.bubble = nil }
+            self.mood.heard = text
+            self.placeHeard()
         }
         wakeWord.onQuestion = { [weak self] text in
             guard let self else { return }
@@ -2640,6 +2762,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return
             }
             self.mood.bubble = nil
+            self.mood.heard = nil
+            self.placeHeard()
             self.mood.target = .chat
             self.voiceTurn = true
             self.submit(q)
@@ -3439,7 +3563,7 @@ final class WakeWord {
                 followUp = false
                 restartWork?.cancel()
                 listening(true)
-                WakeLog.write("« Hey Pom » entendu : " + text)
+                WakeLog.write("« Hey Pomme » entendu : " + text)
                 onWake?()
             }
             wakeWords = ns.substring(to: last.range.location + last.range.length).split(separator: " ").count

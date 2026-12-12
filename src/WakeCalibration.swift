@@ -4,7 +4,7 @@ import AVFoundation
 
 // MARK: - Calibrage de « Hey Pomme »
 //
-// Pom demande de dire « Hey Pomme » six fois. Chaque fois qu'il entend une courte phrase
+// Pom demande de dire « Hey Pomme » seul, puis cinq vraies questions. Chaque fois qu'il entend une phrase
 // suivie d'un silence, il la découpe, vérifie qu'elle ressemble aux précédentes, et la garde.
 
 /// Repère dans le flux du micro chaque phrase courte suivie d'un silence.
@@ -38,7 +38,7 @@ final class UtteranceCutter {
             frames += 1
             analyze(db)
         }
-        let keep = 16_000 * 4
+        let keep = 16_000 * 7
         if buffer.count > keep, start == nil || start! - bufferStart > buffer.count - keep {
             let drop = buffer.count - keep
             buffer.removeFirst(drop)
@@ -54,7 +54,7 @@ final class UtteranceCutter {
         let loud = db > noiseDb + 15
         if let s = start {
             if db > noiseDb + 10 { lastLoud = position }
-            if position - s > 16_000 * 3 {
+            if position - s > 16_000 * 6 {
                 start = nil; waitQuiet = true
                 onTooLong?()
             } else if position - lastLoud >= 8_000 {          // 0,5 s de silence : la phrase est finie
@@ -80,7 +80,16 @@ final class WakeCalibrationModel: ObservableObject {
     enum Phase { case intro, record, done }
     enum Tone { case info, good, retry }
 
-    static let total = 6
+    /// Ce qu'on dit à chaque étape : « Hey Pomme » seul, puis de vraies questions.
+    static let phrases = [
+        "Hey Pomme",
+        "Hey Pomme, quel temps fait-il ?",
+        "Hey Pomme, quelle heure est-il ?",
+        "Hey Pomme, mets un minuteur de cinq minutes.",
+        "Hey Pomme, ouvre mes notes.",
+        "Hey Pomme, raconte-moi une blague.",
+    ]
+    static let total = phrases.count
     @Published var phase: Phase = .intro
     @Published var count = 0
     @Published var levels: [CGFloat] = Array(repeating: 0, count: 28)
@@ -103,7 +112,7 @@ final class WakeCalibrationModel: ObservableObject {
         cutter.onLevel = { [weak self] l in DispatchQueue.main.async { self?.push(level: CGFloat(l)) } }
         cutter.onSegment = { [weak self] s in DispatchQueue.main.async { self?.got(s) } }
         cutter.onTooLong = { [weak self] in
-            DispatchQueue.main.async { self?.say("C'était un peu long : dis juste « Hey Pomme ».", .retry) }
+            DispatchQueue.main.async { self?.say("C'était un peu long : dis juste la phrase affichée.", .retry) }
         }
     }
 
@@ -161,7 +170,9 @@ final class WakeCalibrationModel: ObservableObject {
 
     private func got(_ samples: [Float]) {
         guard phase == .record, count < Self.total else { return }
-        guard let ex = WakeExample(samples: samples) else {
+        // Étape 1 : « Hey Pomme » seul. Ensuite, une vraie phrase dont on garde le « Hey Pomme » du début.
+        let taken = examples.isEmpty ? WakeExample(samples: samples) : WakeExample(phrase: samples, like: examples)
+        guard let ex = taken else {
             say("Je n'ai pas bien entendu. Redis-le un peu plus fort.", .retry)
             return
         }
@@ -180,7 +191,7 @@ final class WakeCalibrationModel: ObservableObject {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { count = 1 }
                 } else {
                     refused = [ex]
-                    say("Ça ne ressemblait pas aux autres. Redis « Hey Pomme ».", .retry)
+                    say("Ça ne ressemblait pas aux autres. Redis la phrase, en commençant par « Hey Pomme ».", .retry)
                     return
                 }
             }
@@ -235,7 +246,7 @@ struct WakeCalibrationView: View {
             Text("Apprends « Hey Pomme » à Pom")
                 .font(.system(size: 21, weight: .bold, design: .rounded))
                 .multilineTextAlignment(.center)
-            Text("Tu vas dire « Hey Pomme » six fois, d'une voix normale. Pom retient comment ce mot sonne chez toi, pour réagir dès qu'il l'entend.")
+            Text("Tu vas dire « Hey Pomme » seul, puis cinq vraies questions qui commencent par « Hey Pomme », d'une voix normale. Pom retient comment ce mot sonne chez toi, pour réagir dès qu'il l'entend.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -269,8 +280,12 @@ struct WakeCalibrationView: View {
             }
             .frame(height: 16)
             Spacer().frame(height: 30)
-            Text("Dis « Hey Pomme »")
-                .font(.system(size: 26, weight: .bold, design: .rounded))
+            Text("Dis « \(WakeCalibrationModel.phrases[min(model.count, WakeCalibrationModel.total - 1)]) »")
+                .font(.system(size: model.count == 0 ? 26 : 21, weight: .bold, design: .rounded))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 24)
+                .animation(.easeInOut(duration: 0.25), value: model.count)
             Text("\(min(model.count + 1, WakeCalibrationModel.total)) sur \(WakeCalibrationModel.total)")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)

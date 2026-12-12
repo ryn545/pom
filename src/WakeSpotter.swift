@@ -104,8 +104,15 @@ enum WakeFeatures {
 
     /// Coût d'alignement moyen d'un exemple sur la fin de `x` (début libre, fin sur l'une des `tail` dernières trames).
     static func cost(template t: [[Float]], against x: [[Float]], tail: Int = 1) -> Float {
+        let e = ends(template: t, against: x)
+        guard !e.isEmpty else { return .infinity }
+        return e[max(0, e.count - tail)...].min()!
+    }
+
+    /// Pour chaque trame du micro : l'écart si l'exemple se terminait là (début libre).
+    static func ends(template t: [[Float]], against x: [[Float]]) -> [Float] {
         let n = t.count, m = x.count
-        guard n > 1, m > 1 else { return .infinity }
+        guard n > 1, m > 1 else { return [] }
         func d(_ i: Int, _ j: Int) -> Float { sqrt(vDSP.distanceSquared(t[i], x[j])) }
         let inf = Float.infinity
         var prev = (0..<m).map { d(0, $0) }        // début libre : la première trame de l'exemple peut tomber n'importe où
@@ -119,8 +126,7 @@ enum WakeFeatures {
             }
             swap(&prev, &cur)
         }
-        let lo = max(0, m - tail)
-        return prev[lo...].min()! / Float(n)
+        return prev.map { $0 / Float(n) }
     }
 }
 
@@ -142,6 +148,35 @@ struct WakeExample: Codable {
         let lo = max(0, a - 8), hi = min(fr.count - 1, b + 8)
         mel = fr[lo...hi].map(\.mel)
         noise = WakeFeatures.noise(fr.map(\.mel))
+    }
+
+    /// Une vraie phrase (« Hey Pomme, quel temps fait-il ? ») : on n'en garde que le « Hey Pomme »
+    /// du début, repéré en l'alignant sur les exemples déjà enregistrés.
+    init?(phrase samples: [Float], like refs: [WakeExample]) {
+        guard !refs.isEmpty else { return nil }
+        let fr = WakeFeatures.frames(samples)
+        guard fr.count > 30 else { return nil }
+        let sorted = fr.map(\.db).sorted()
+        let quiet = sorted[sorted.count / 10], peak = sorted[sorted.count - 1 - sorted.count / 50]
+        guard peak - quiet > 15 else { return nil }
+        let gate = quiet + (peak - quiet) * 0.3
+        guard let a = fr.firstIndex(where: { $0.db > gate }) else { return nil }
+        let lo = max(0, a - 8)
+        let longest = refs.map(\.mel.count).max()!, shortest = refs.map(\.mel.count).min()!
+        let span = Array(fr[lo..<min(fr.count, lo + longest * 3 / 2 + 10)])
+        let minLen = shortest * 7 / 10
+        guard span.count > minLen else { return nil }
+        let noise = WakeFeatures.noise(fr.map(\.mel))
+        // Écart moyen aux exemples pour chaque fin possible ; la meilleure fin marque la fin de « Hey Pomme ».
+        var total = [Float](repeating: 0, count: span.count)
+        for r in refs.prefix(3) {
+            let floor = WakeFeatures.floor(r.noise, noise)
+            let e = WakeFeatures.ends(template: r.features(floor: floor), against: span.map { WakeFeatures.mfcc($0.mel, floor: floor) })
+            for j in e.indices { total[j] += e[j] }
+        }
+        let best = (minLen..<span.count).min(by: { total[$0] < total[$1] })!
+        mel = span[...best].map(\.mel)
+        self.noise = noise
     }
 
     func features(floor: [Float]) -> [[Float]] { mel.map { WakeFeatures.mfcc($0, floor: floor) } }
