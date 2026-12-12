@@ -2,9 +2,9 @@ import Cocoa
 import SwiftUI
 import AVFoundation
 
-// MARK: - Calibrage de « Hey Pomme »
+// MARK: - Calibrage de « Hey Pom »
 //
-// Pom demande de dire « Hey Pomme » seul, puis cinq vraies questions. Chaque fois qu'il entend une phrase
+// Pom demande de dire « Hey Pom » seul, puis cinq vraies questions. Chaque fois qu'il entend une phrase
 // suivie d'un silence, il la découpe, vérifie qu'elle ressemble aux précédentes, et la garde.
 
 /// Repère dans le flux du micro chaque phrase courte suivie d'un silence.
@@ -80,14 +80,14 @@ final class WakeCalibrationModel: ObservableObject {
     enum Phase { case intro, record, done }
     enum Tone { case info, good, retry }
 
-    /// Ce qu'on dit à chaque étape : « Hey Pomme » seul, puis de vraies questions.
+    /// Ce qu'on dit à chaque étape : « Hey Pom » seul, puis de vraies questions.
     static let phrases = [
-        "Hey Pomme",
-        "Hey Pomme, quel temps fait-il ?",
-        "Hey Pomme, quelle heure est-il ?",
-        "Hey Pomme, mets un minuteur de cinq minutes.",
-        "Hey Pomme, ouvre mes notes.",
-        "Hey Pomme, raconte-moi une blague.",
+        "Hey Pom",
+        "Hey Pom, quel temps fait-il ?",
+        "Hey Pom, quelle heure est-il ?",
+        "Hey Pom, mets un minuteur de cinq minutes.",
+        "Hey Pom, ouvre mes notes.",
+        "Hey Pom, raconte-moi une blague.",
     ]
     static let total = phrases.count
     @Published var phase: Phase = .intro
@@ -170,7 +170,7 @@ final class WakeCalibrationModel: ObservableObject {
 
     private func got(_ samples: [Float]) {
         guard phase == .record, count < Self.total else { return }
-        // Étape 1 : « Hey Pomme » seul. Ensuite, une vraie phrase dont on garde le « Hey Pomme » du début.
+        // Étape 1 : « Hey Pom » seul. Ensuite, une vraie phrase dont on garde le « Hey Pom » du début.
         let taken = examples.isEmpty ? WakeExample(samples: samples) : WakeExample(phrase: samples, like: examples)
         guard let ex = taken else {
             say("Je n'ai pas bien entendu. Redis-le un peu plus fort.", .retry)
@@ -191,7 +191,7 @@ final class WakeCalibrationModel: ObservableObject {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { count = 1 }
                 } else {
                     refused = [ex]
-                    say("Ça ne ressemblait pas aux autres. Redis la phrase, en commençant par « Hey Pomme ».", .retry)
+                    say("Ça ne ressemblait pas aux autres. Redis la phrase, en commençant par « Hey Pom ».", .retry)
                     return
                 }
             }
@@ -243,10 +243,10 @@ struct WakeCalibrationView: View {
     private var intro: some View {
         VStack(spacing: 14) {
             badge("waveform", .accentColor)
-            Text("Apprends « Hey Pomme » à Pom")
+            Text("Apprends « Hey Pom » à Pom")
                 .font(.system(size: 21, weight: .bold, design: .rounded))
                 .multilineTextAlignment(.center)
-            Text("Tu vas dire « Hey Pomme » seul, puis cinq vraies questions qui commencent par « Hey Pomme », d'une voix normale. Pom retient comment ce mot sonne chez toi, pour réagir dès qu'il l'entend.")
+            Text("Tu vas dire « Hey Pom » seul, puis cinq vraies questions qui commencent par « Hey Pom », d'une voix normale. Pom retient comment ce mot sonne chez toi, pour réagir dès qu'il l'entend.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -325,7 +325,7 @@ struct WakeCalibrationView: View {
             badge("checkmark", .green)
             Text("C'est prêt")
                 .font(.system(size: 21, weight: .bold, design: .rounded))
-            Text("Dis « Hey Pomme » quand tu veux : Pom réagit dès qu'il l'entend. Tu pourras refaire le calibrage depuis son menu.")
+            Text("Dis « Hey Pom » quand tu veux : Pom réagit dès qu'il l'entend. Tu pourras refaire le calibrage depuis son menu.")
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
