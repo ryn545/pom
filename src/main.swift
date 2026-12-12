@@ -151,6 +151,8 @@ final class Mood: ObservableObject {
     var onFocusCardReply: (() -> Void)?
     var onCardReply: ((String) -> Void)?
     @Published var cardDraft = ""
+    /// Hauteur réelle de la barre de chat (elle grandit quand le texte passe à la ligne).
+    @Published var inputHeight: CGFloat = Layout.inputSize.height
     var onFitCard: (() -> Void)?
     var onPinCard: (() -> Void)?
     /// La liste des conversations passées (bouton horloge).
@@ -311,6 +313,8 @@ enum Layout {
     }()
     static let minScale = 0.6, maxScale = 2.4
     static let inputSize = CGSize(width: 340, height: 34)
+    /// Hauteur maximale de la barre de chat quand le texte s'allonge (au-delà, le texte défile).
+    static let inputMaxHeight: CGFloat = 150
     static let cardSize = CGSize(width: 300, height: 64)
     static let tallCardSize = CGSize(width: 320, height: 156)
     static let expandedCardSize = CGSize(width: 320, height: 300)
@@ -448,10 +452,15 @@ struct Buddy: View {
             }
 
             if mood.inputOpen {
+                // La barre garde son bord côté Pom et grandit de l'autre côté (vers le bas, ou vers le haut au-dessus de Pom).
                 Group { if mood.target == nil { chooser } else { inputBubble } }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { mood.inputHeight = $0 }
+                    .frame(height: Layout.inputMaxHeight, alignment: mood.inputAbove ? .bottom : .top)
                     .transition(.scale(scale: 0.7, anchor: mood.inputAbove ? .bottom : .top).combined(with: .opacity))
                     .position(x: Layout.bodyCenter.x + mood.inputShift,
-                              y: mood.inputAbove ? Layout.aboveY(mood.skin) : Layout.belowY(mood.skin))
+                              y: (mood.inputAbove ? Layout.aboveY(mood.skin) : Layout.belowY(mood.skin))
+                                 + (mood.inputAbove ? -1 : 1) * (Layout.inputMaxHeight - Layout.inputSize.height) / 2)
             }
         }
         .frame(width: Layout.size.width, height: Layout.size.height)
@@ -950,7 +959,7 @@ struct Buddy: View {
     }
 
     private var inputBubble: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .bottom, spacing: 8) {
             Button { mood.target = nil } label: {
                 Image(systemName: mood.target == .chat ? "bubble.left.fill" : "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 10, weight: .semibold))
@@ -992,9 +1001,12 @@ struct Buddy: View {
                         .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.85))
                 }
             }
-            TextField(!mood.attachments.isEmpty ? "Une question dessus ?" : mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft)
+            TextField(!mood.attachments.isEmpty ? "Une question dessus ?" : mood.target == .chat ? "Demande à Claude…" : "Demande à Claude Code…", text: $mood.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, design: .rounded))
+                .lineLimit(1...7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
                 .focused($focused)
                 .onSubmit { send() }
                 .onExitCommand { mood.onCancel?() }
@@ -1043,8 +1055,8 @@ struct Buddy: View {
         }
         .padding(.leading, 6).padding(.trailing, 6).padding(.vertical, 6)
         .frame(width: Layout.inputSize.width)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(Color.white.opacity(0.6), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
         .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
             Attachment.load(providers) { urls, images in mood.onDropFiles?(urls, images) }
@@ -2091,9 +2103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Rectangle de la bulle de saisie dans la fenêtre (coordonnées AppKit).
     func inputRect() -> NSRect {
-        let w = Layout.inputSize.width, h = Layout.inputSize.height
+        let w = Layout.inputSize.width, h0 = Layout.inputSize.height, h = max(h0, mood.inputHeight)
         let cy = Layout.size.height - (mood.inputAbove ? Layout.aboveY(mood.skin) : Layout.belowY(mood.skin))
-        return NSRect(x: Layout.bodyCenter.x + mood.inputShift - w / 2, y: cy - h / 2, width: w, height: h)
+        // Bord côté Pom fixe : la barre grandit vers le bas (ou vers le haut quand elle est au-dessus).
+        let y = mood.inputAbove ? cy - h0 / 2 : cy + h0 / 2 - h
+        return NSRect(x: Layout.bodyCenter.x + mood.inputShift - w / 2, y: y, width: w, height: h)
     }
 
     /// Décale les bulles (ou les passe de l'autre côté) pour qu'elles restent dans l'écran.
@@ -3346,6 +3360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         dictation.onText = { [weak self] heard in
             let text = before.isEmpty ? heard : before + " " + heard
             if intoCard { self?.mood.cardDraft = text } else { self?.mood.draft = text }
+            DispatchQueue.main.async { self?.scrollFieldToEnd() }
         }
         dictation.onState = { [weak self] on in
             guard let self else { return }
@@ -3353,6 +3368,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if !on, self.heyPomOn { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.wakeWord.start() } }
         }
         dictation.start()
+    }
+
+    /// Champ en cours d'écriture : curseur et défilement à la fin, pour voir la fin du texte (dictée comprise).
+    func scrollFieldToEnd() {
+        guard let tv = panel.firstResponder as? NSTextView else { return }
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        tv.scrollRangeToVisible(tv.selectedRange())
     }
 
     func hopOnce() {
