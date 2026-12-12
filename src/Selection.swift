@@ -3,7 +3,7 @@ import SwiftUI
 
 // Le mini Pom : quand on sélectionne du texte dans une autre app, un petit Pom apparaît près
 // de la souris. Un clic ouvre une consigne et trois boutons : Corriger, Reformuler, Expliquer.
-// Il faut autoriser Compagnon dans Réglages Système › Confidentialité et sécurité › Accessibilité.
+// Il faut autoriser CompClaude dans Réglages Système › Confidentialité et sécurité › Accessibilité.
 
 enum SelectionAction { case fix, rephrase, explain }
 
