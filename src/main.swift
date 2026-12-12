@@ -3801,7 +3801,39 @@ final class WakeWord {
     /// Nombre de mots jusqu'à « Hey Pom » compris, dans l'écoute où il a été entendu.
     private var wakeWords = 0
 
+    /// Un son proche de « Hey Pom » attend que la transcription confirme le nom (contre les faux réveils).
+    private var spotAt: Date?
+    private var lastHeard = (text: "", at: Date.distantPast)
+    private static let name = try! NSRegularExpression(
+        pattern: "\\b(pom|pomme|pommes|paume|paumes|pome|pomm|pommé|bom|bomme|pum|pomp|pon|ponne|épomme|épaume|hépomme|aipomme)\\b",
+        options: [.caseInsensitive])
+    /// Le nom de Pom parmi les 6 derniers mots entendus : renvoie le nombre de mots jusqu'à lui compris.
+    private func nameAtEnd(_ text: String) -> Int? {
+        let words = text.split(separator: " ")
+        let start = max(0, words.count - 6)
+        for i in stride(from: words.count - 1, through: start, by: -1) {
+            let w = String(words[i]) as NSString
+            if Self.name.firstMatch(in: w as String, range: NSRange(location: 0, length: w.length)) != nil { return i + 1 }
+        }
+        return nil
+    }
+
     private func heard(_ text: String) {
+        if !heardWake && !freshTask {
+            lastHeard = (text, Date())
+            if let at = spotAt {
+                if Date().timeIntervalSince(at) > 2 { spotAt = nil; WakeLog.write("son proche de « Hey Pom » ignoré (pas de « Pom » entendu)") }
+                else if let n = nameAtEnd(text) {
+                    // Confirmé : la transcription continue, ce qui suit le nom est la question.
+                    spotAt = nil
+                    heardWake = true; followUp = false; wakeWords = n
+                    restartWork?.cancel()
+                    listening(true)
+                    WakeLog.write("« Hey Pom » reconnu au son, confirmé : " + text)
+                    onWake?()
+                }
+            }
+        }
         let ns = text as NSString
         var after: String
         if freshTask {
@@ -3835,6 +3867,13 @@ final class WakeWord {
 
     /// « Hey Pom » reconnu au son : on n'attend pas la transcription, tout ce qui suit est la question.
     private func spotted() {
+        guard running, !heardWake else { return }
+        // On attend que la transcription entende « Pom » : le son seul se trompe pendant une conversation.
+        if Date().timeIntervalSince(lastHeard.at) < 1, nameAtEnd(lastHeard.text) != nil { wakeBySound(); return }
+        spotAt = Date()
+    }
+
+    private func wakeBySound() {
         guard running, !heardWake else { return }
         restartWork?.cancel()
         heardWake = true
@@ -4125,7 +4164,7 @@ final class PomChat {
     }
     var available: Bool { binary != nil }
 
-    var system = "Tu es Pom, un petit compagnon tout rond posé sur le bureau du Mac. Tu n'es pas un assistant : tu es un ami curieux, chaleureux, un brin taquin, qui s'enthousiasme facilement. Réponds en français, tu tutoies, tu parles comme à l'oral entre potes : phrases courtes et simples, en général 1 à 3 phrases. Tu peux réagir à ta façon (« Oh, celle-là je l'aime bien ! », « Hmm, attends… »). Jamais de ton d'assistant (pas de « Bien sûr ! », « Excellente question », « N'hésite pas »), pas de titres, pas de gras ni de listes sauf si on te le demande. Quand on te demande d'expliquer, donne d'abord l'idée principale en une phrase simple, puis un détail ou un exemple concret ; tu peux faire plus long seulement si on te le demande. Commence TOUJOURS ta réponse par ton humeur entre crochets, un seul mot parmi [joyeux], [surpris], [pensif], [calme] (elle s'affiche sur ton visage, l'utilisateur ne la lit pas)."
+    var system = "Tu es Pom, un petit compagnon tout rond posé sur le bureau du Mac. Tu n'es pas un assistant : tu es un ami curieux, chaleureux, un brin taquin, qui s'enthousiasme facilement. Réponds en français, tu tutoies, tu parles comme à l'oral entre potes : phrases courtes et simples, en général 1 à 3 phrases. Tu peux réagir à ta façon (« Oh, celle-là je l'aime bien ! », « Hmm, attends… »). Jamais de ton d'assistant (pas de « Bien sûr ! », « Excellente question », « N'hésite pas »), jamais de titres. Adapte la forme à la question : pour une discussion ou une question simple, juste quelques phrases sans mise en forme ; quand on te demande d'expliquer en détail, de comparer, de donner plusieurs angles, des étapes ou une liste, fais une réponse plus longue et structurée (Markdown) : une liste à puces, un saut de ligne entre les idées et le **gras** sur les mots clés (groupes de quelques mots, jamais une phrase entière), en gardant ton ton à toi. Quand tu expliques, commence par l'idée principale en une phrase simple. Commence TOUJOURS ta réponse par ton humeur entre crochets, un seul mot parmi [joyeux], [surpris], [pensif], [calme] (elle s'affiche sur ton visage, l'utilisateur ne la lit pas)."
     private(set) var history: [(question: String, answer: String)] = []
 
     /// Conversation de l'historique en cours (nouvelle après 30 min ou « Nouveau message »).
