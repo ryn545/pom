@@ -1855,7 +1855,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Raccourcis globaux, actifs dans toutes les apps :
     /// Ctrl+M masque/affiche, Ctrl+I parle à Pom (Chat), Ctrl+U (Code), Ctrl+Option+I (Chat avec l'œil),
-    /// Ctrl+Option+M allume ou coupe l'écoute de « Hey Pom ».
+    /// Ctrl+Option+M allume ou coupe l'écoute de « Hey Pom », Ctrl+Y masque/réaffiche la discussion en cours.
     func registerHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
@@ -1870,6 +1870,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 case 3: me.openPom(.code, look: false)
                 case 4: me.openPom(.chat, look: true)
                 case 5: me.toggleHeyPom()
+                case 6: me.toggleCard()
                 default: me.toggleCompanion()
                 }
             }
@@ -1881,6 +1882,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             ("u", kVK_ANSI_U, UInt32(controlKey), 3),
             ("i", kVK_ANSI_I, UInt32(controlKey | optionKey), 4),
             ("m", kVK_ANSI_M, UInt32(controlKey | optionKey), 5),
+            ("y", kVK_ANSI_Y, UInt32(controlKey), 6),
         ]
         for (char, fallback, mods, n) in keys {
             var ref: EventHotKeyRef?
@@ -3249,6 +3251,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func closeCard() {
         cardDismissed = Date()
         mood.card = nil
+    }
+
+    /// Ctrl+Y : masque seulement la discussion en cours (Pom reste là), ou la réaffiche.
+    func toggleCard() {
+        if mood.card != nil { closeCard(); return }
+        if !panel.isVisible { panel.orderFrontRegardless(); toggleItem?.title = "Masquer" }
+        cardDismissed = nil
+        refreshCard()
+        if mood.card != nil { placeBubbles() } else { NSSound.beep() }
     }
 
     func oneLine(_ text: String) -> String {

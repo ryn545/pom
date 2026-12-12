@@ -33,6 +33,7 @@ Le script construit l'app dans `~/Applications/CompClaude.app`, installe un hook
 | Ctrl + U | envoyer une demande à Claude Code |
 | Ctrl + Option + I | Pom regarde ton écran pour répondre |
 | Ctrl + Option + M | activer / désactiver le micro (« Hey Pom ») |
+| Ctrl + Y | masquer / réafficher la discussion en cours |
 | Ctrl + M | masquer / afficher Pom |
 
 Sélectionne du texte n'importe où : une petite bulle de Pom apparaît au-dessus, au milieu de la sélection, pour le **corriger**, le **reformuler** ou l'**expliquer**. Pour ça, autorise CompClaude dans Réglages Système › Confidentialité et sécurité › Accessibilité.
