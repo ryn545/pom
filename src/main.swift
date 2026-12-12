@@ -2588,7 +2588,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// Appuie sur Entrée dans Claude une fois la demande pré-remplie, pour l'envoyer tout de suite.
-    /// Il faut autoriser Compagnon dans Réglages Système › Confidentialité › Accessibilité.
+    /// Il faut autoriser CompClaude dans Réglages Système › Confidentialité › Accessibilité.
     func autoSend() {
         // Ne demander l'accès qu'une seule fois ; ensuite, rester silencieux s'il est refusé.
         let asked = UserDefaults.standard.bool(forKey: "axAsked")
@@ -3090,7 +3090,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self else { return }
             guard let image else {
                 self.pomThinking = false
-                self.chatCard?.detail = "Autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran, puis redemande-moi."
+                self.chatCard?.detail = "Autorise CompClaude dans Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran, puis redemande-moi."
                 self.chatCard?.done = true
                 self.refreshCard()
                 return
@@ -3288,7 +3288,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 }
 
+/// Icône de l'app : le vrai Pom (personnage par défaut) sur un fond clair et calme, aux tailles d'un .iconset.
+/// Appelé par install.sh (`CompClaude --export-icon <dossier.iconset>`), puis `iconutil` en fait AppIcon.icns.
+@MainActor func exportAppIcon(to dir: String) {
+    let mood = Mood()
+    mood.skin = .classic
+    mood.face = .normal
+    let hit = mood.skin.baseHit
+    let side: CGFloat = 1024, tile: CGFloat = 824
+    let icon = ZStack {
+        RoundedRectangle(cornerRadius: tile * 0.225, style: .continuous)
+            .fill(LinearGradient(colors: [Color(white: 0.99), Color(red: 0.86, green: 0.89, blue: 0.94)],
+                                 startPoint: .top, endPoint: .bottom))
+            .overlay(RoundedRectangle(cornerRadius: tile * 0.225, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.06), lineWidth: 2))
+            .frame(width: tile, height: tile)
+            .shadow(color: .black.opacity(0.22), radius: 14, y: 8)
+        CharacterView(mood: mood, zFloat: false)
+            .scaleEffect(tile * 0.62 / max(hit.width, hit.height))
+            .offset(y: tile * 0.03)
+    }
+    .frame(width: side, height: side)
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    for (px, name) in [(16, "16x16"), (32, "16x16@2x"), (32, "32x32"), (64, "32x32@2x"), (128, "128x128"), (256, "128x128@2x"),
+                       (256, "256x256"), (512, "256x256@2x"), (512, "512x512"), (1024, "512x512@2x")] {
+        let r = ImageRenderer(content: icon)
+        r.scale = CGFloat(px) / side
+        guard let cg = r.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { continue }
+        try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("icon_\(name).png"))
+    }
+}
+
 MainActor.assumeIsolated {
+    if let i = CommandLine.arguments.firstIndex(of: "--export-icon"), i + 1 < CommandLine.arguments.count {
+        exportAppIcon(to: CommandLine.arguments[i + 1])
+        exit(0)
+    }
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate

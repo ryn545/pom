@@ -4,7 +4,8 @@
 set -euo pipefail
 
 REPO="ryn545/pom"
-APP="$HOME/Applications/Compagnon.app"
+APP="$HOME/Applications/CompClaude.app"
+OLD_APP="$HOME/Applications/Compagnon.app"   # ancien nom de l'app
 HOOK="$HOME/.claude/hooks/compagnon.sh"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -42,19 +43,23 @@ if ! xcrun --find swiftc >/dev/null 2>&1; then
 fi
 
 say "Construction de l'app (environ une minute)…"
-build="$(mktemp -d)/Compagnon.app"
+build="$(mktemp -d)/CompClaude.app"
 mkdir -p "$build/Contents/MacOS"
 cp "$SRC/src/Info.plist" "$build/Contents/Info.plist"
 mkdir -p "$build/Contents/Resources"
 cp -R "$SRC/src/serie" "$build/Contents/Resources/serie"
 (cd "$SRC/src" && xcrun swiftc -O -swift-version 5 \
   main.swift Timers.swift Selection.swift Characters.swift PixelSprites.swift ChibiCharacters.swift Gallery.swift HandPixel.swift HandSpritesData.swift SerieCharacters.swift AppHistory.swift WakeSpotter.swift WakeCalibration.swift ClaudeBand.swift \
-  -o "$build/Contents/MacOS/Compagnon" 2>"$build.log") || { cat "$build.log"; echo "La construction a échoué."; exit 1; }
+  -o "$build/Contents/MacOS/CompClaude" 2>"$build.log") || { cat "$build.log"; echo "La construction a échoué."; exit 1; }
+# Icône : Pom, dessiné par l'app elle-même.
+"$build/Contents/MacOS/CompClaude" --export-icon "$build.iconset" 2>/dev/null \
+  && iconutil -c icns "$build.iconset" -o "$build/Contents/Resources/AppIcon.icns" 2>/dev/null || true
 codesign -s - --force -r='designated => identifier "local.compagnon"' "$build" >/dev/null 2>&1
 
 pkill -x Compagnon 2>/dev/null || true
+pkill -x CompClaude 2>/dev/null || true
 mkdir -p "$HOME/Applications"
-rm -rf "$APP"
+rm -rf "$APP" "$OLD_APP"
 ditto "$build" "$APP"
 
 say "Branchement à Claude Code…"

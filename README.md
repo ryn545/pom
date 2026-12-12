@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/ryn545/pom/main/install.sh | bash
 
 Il faut macOS 13 ou plus, l'app Claude pour Mac (avec l'onglet Code) et les outils de ligne de commande d'Apple. S'ils manquent, le script ouvre leur installation : relance ensuite la commande.
 
-Le script construit l'app dans `~/Applications/Compagnon.app`, installe un hook dans `~/.claude/hooks/compagnon.sh` et l'ajoute à `~/.claude/settings.json` (une copie de l'ancien fichier est gardée dans `settings.json.avant-pom`).
+Le script construit l'app dans `~/Applications/CompClaude.app`, installe un hook dans `~/.claude/hooks/compagnon.sh` et l'ajoute à `~/.claude/settings.json` (une copie de l'ancien fichier est gardée dans `settings.json.avant-pom`).
 
 ## Raccourcis
 
@@ -35,9 +35,9 @@ Le script construit l'app dans `~/Applications/Compagnon.app`, installe un hook 
 | Ctrl + Option + M | activer / désactiver le micro (« Hey Pom ») |
 | Ctrl + M | masquer / afficher Pom |
 
-Sélectionne du texte n'importe où : une petite bulle de Pom apparaît au-dessus, au milieu de la sélection, pour le **corriger**, le **reformuler** ou l'**expliquer**. Pour ça, autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Accessibilité.
+Sélectionne du texte n'importe où : une petite bulle de Pom apparaît au-dessus, au milieu de la sélection, pour le **corriger**, le **reformuler** ou l'**expliquer**. Pour ça, autorise CompClaude dans Réglages Système › Confidentialité et sécurité › Accessibilité.
 
-Le bouton horloge de sa bulle ouvre l'historique de vos conversations. Pour que Pom voie l'écran, autorise Compagnon dans Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran.
+Le bouton horloge de sa bulle ouvre l'historique de vos conversations. Pour que Pom voie l'écran, autorise CompClaude dans Réglages Système › Confidentialité et sécurité › Enregistrement de l'écran.
 
 ## Mises à jour
 

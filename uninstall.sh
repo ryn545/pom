@@ -3,7 +3,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/ryn545/pom/main/uninstall.sh | bash
 set -euo pipefail
 pkill -x Compagnon 2>/dev/null || true
-rm -rf "$HOME/Applications/Compagnon.app" "$HOME/.claude/hooks/compagnon.sh" \
+pkill -x CompClaude 2>/dev/null || true
+rm -rf "$HOME/Applications/CompClaude.app" "$HOME/Applications/Compagnon.app" "$HOME/.claude/hooks/compagnon.sh" \
        "$HOME/.claude/compagnon" "$HOME/.claude/compagnon-attention" "$HOME/.claude/compagnon-card"
 settings="$HOME/.claude/settings.json"
 if [ -f "$settings" ]; then
