@@ -1162,9 +1162,19 @@ struct Buddy: View {
                                     }
                                 }
                                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.white.opacity(0.7), lineWidth: 0.5))
+                                // Petite croix visible, comme dans Messages : on voit tout de suite comment la retirer.
+                                .overlay(alignment: .topTrailing) {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Color.black.opacity(0.6))
+                                        .offset(x: 4, y: -4)
+                                }
+                                .padding(.top, 3).padding(.trailing, 3)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("Retirer")
+                        .help("Retirer cette pièce jointe")
                     }
                     if mood.attachments.count > 3 {
                         Text("+\(mood.attachments.count - 3)")
@@ -1928,6 +1938,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let inCard = !self.mood.inputOpen && self.mood.card?.local == true && self.panel.firstResponder === self.fieldEditor
             guard inBar || inCard else { return e }
             if inBar, e.charactersIgnoringModifiers == "u" { self.pickAttachments(); return nil }
+            // Cmd+Retour arrière : retire la dernière pièce jointe.
+            if inBar, e.keyCode == 51, !self.mood.attachments.isEmpty { self.mood.attachments.removeLast(); return nil }
             guard e.charactersIgnoringModifiers == "v" else { return e }
             let pb = NSPasteboard.general
             let (urls, images) = Attachment.read(pb)
