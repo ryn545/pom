@@ -3173,6 +3173,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.mood.heard = nil
             self.placeHeard()
             self.mood.target = .chat
+            if self.pomThinking, self.voiceTurn, let before = self.chatCard?.question, self.chatCard?.done == false {
+                // On avait fait une pause au milieu de la phrase : la question part en entier, une seule fois.
+                self.pomChat.cancel()
+                WakeLog.write("suite de la question ajoutée : « " + q + " »")
+                self.voiceTurn = true
+                self.submit(before + " " + q)
+                return
+            }
             self.voiceTurn = true
             self.submit(q)
         }
@@ -3940,8 +3948,8 @@ final class WakeWord {
         silenceWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.finish() }
         silenceWork = w
-        // Fin de la question : 2,2 s sans nouveau mot ; 8 s pour commencer à parler.
-        DispatchQueue.main.asyncAfter(deadline: .now() + (question.isEmpty ? 8 : 2.2), execute: w)
+        // Fin de la question : 3,2 s sans nouveau mot (le temps de chercher ses mots) ; 8 s pour commencer à parler.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (question.isEmpty ? 8 : 3.2), execute: w)
     }
 
     private static let wake = try! NSRegularExpression(
@@ -4498,8 +4506,26 @@ final class PomChat {
         history = c.turns.map { ($0.q, $0.a) }
     }
 
+    /// Question en cours, pour pouvoir l'annuler ; une réponse d'une question annulée est ignorée.
+    private var running: Process?
+    private var generation = 0
+
+    /// Annule la question en cours : sa réponse n'arrivera jamais.
+    func cancel() {
+        generation += 1
+        running?.terminate()
+        running = nil
+    }
+
     func ask(_ question: String, images: [Data] = [], note: String = "", dirs: [String] = [], done: @escaping (String, Bool) -> Void) {
         guard let bin = binary else { done("Claude n'est pas installé.", false); return }
+        generation += 1
+        let mine = generation
+        let done: (String, Bool) -> Void = { [weak self] text, ok in
+            guard let self, self.generation == mine else { return }
+            self.running = nil
+            done(text, ok)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // La question part en JSON sur l'entrée standard, avec la capture d'écran s'il y en a une.
         var content: [[String: Any]] = []
@@ -4524,6 +4550,7 @@ final class PomChat {
         if let id = sessionID, let at = lastAt, Date().timeIntervalSince(at) < 30 * 60 { args += ["--resume", id] }
         else { history = []; conversationID = nil }
         let p = Process()
+        running = p
         p.executableURL = URL(fileURLWithPath: bin)
         p.arguments = args
         p.currentDirectoryURL = dir
@@ -4560,6 +4587,7 @@ final class PomChat {
                 .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
                 .first { $0["type"] as? String == "result" }
             DispatchQueue.main.async {
+                guard self.generation == mine else { return }   // question annulée entre-temps
                 guard let json, let result = json["result"] as? String else {
                     WakeLog.write("réponse illisible de Claude (code \(p.terminationStatus))")
                     done("Je n'arrive pas à joindre Claude.", false); return
