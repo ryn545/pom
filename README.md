@@ -12,6 +12,7 @@ Ce qu'il sait faire :
 - **Retoucher le texte sélectionné**, partout sur le Mac : le corriger, le reformuler ou l'expliquer.
 - **Lancer un minuteur, un chrono ou un pomodoro** : « lance un minuteur de 10 min », « un pomodoro de 50 min avec 10 min de pause ».
 - **Garder l'historique** de vos conversations.
+- **Retrouver tes artefacts Claude** : la liste de tes artefacts et de ceux partagés avec toi, à ouvrir sur claude.ai ou à faire lire et résumer par Pom.
 - **Se souvenir de toi** d'une conversation à l'autre : ton prénom, tes goûts, tes projets. Tu peux lire, corriger ou effacer sa mémoire.
 - **Changer de tête** : plusieurs personnages, styles et couleurs.
 
