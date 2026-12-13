@@ -35,6 +35,7 @@ Le script construit l'app dans `~/Applications/CompClaude.app`, installe un hook
 | Ctrl + Option + I | Pom regarde ton écran pour répondre |
 | Ctrl + Option + M | activer / désactiver le micro (« Hey Pom ») |
 | Ctrl + Y | masquer / réafficher la discussion en cours |
+| Ctrl + N | nouvelle conversation, en Chat ou en Code selon là où tu parles |
 | Ctrl + M | masquer / afficher Pom |
 | Ctrl + E | remettre Pom à sa place d'origine |
 

@@ -673,7 +673,7 @@ struct Buddy: View {
                         smallIcon(card.pinned ? "pin.fill" : "pin", help: card.pinned ? "Désépingler la discussion" : "Épingler la discussion") { mood.onPinCard?() }
                     }
                     smallIcon("clock", help: "Conversations passées") { mood.onHistory?() }
-                    smallIcon("square.and.pencil", help: "Nouveau message") { mood.onNewMessage?() }
+                    smallIcon("square.and.pencil", help: "Nouveau message (Ctrl+N)") { mood.onNewMessage?() }
                     smallIcon("waveform", help: "Dicter un message") { mood.onQuickMic?() }
                     smallIcon("xmark", help: "Fermer") { mood.onCloseCard?() }
                 }
@@ -2023,7 +2023,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Raccourcis globaux, actifs dans toutes les apps :
     /// Ctrl+M masque/affiche, Ctrl+I parle à Pom (Chat), Ctrl+U (Code), Ctrl+Option+I (Chat avec l'œil),
-    /// Ctrl+Option+M allume ou coupe l'écoute de « Hey Pom », Ctrl+Y masque/réaffiche la discussion en cours.
+    /// Ctrl+Option+M allume ou coupe l'écoute de « Hey Pom », Ctrl+Y masque/réaffiche la discussion en cours,
+    /// Ctrl+N ouvre une nouvelle conversation dans le mode en cours.
     func registerHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, userData in
@@ -2040,6 +2041,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 case 5: me.toggleHeyPom()
                 case 6: me.toggleCard()
                 case 7: me.resetPosition()
+                case 8: me.newConversation()
                 default: me.toggleCompanion()
                 }
             }
@@ -2053,6 +2055,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             ("m", kVK_ANSI_M, UInt32(controlKey | optionKey), 5),
             ("y", kVK_ANSI_Y, UInt32(controlKey), 6),
             ("e", kVK_ANSI_E, UInt32(controlKey), 7),
+            ("n", kVK_ANSI_N, UInt32(controlKey), 8),
         ]
         for (char, fallback, mods, n) in keys {
             var ref: EventHotKeyRef?
@@ -2060,6 +2063,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             RegisterEventHotKey(keyCode(for: char) ?? UInt32(fallback), mods, id, GetApplicationEventTarget(), 0, &ref)
             hotKeyRefs.append(ref)
         }
+    }
+
+    /// Ctrl+N : nouvelle conversation, dans le mode où l'on parle (Chat avec Pom ou Code).
+    func newConversation() {
+        if !panel.isVisible { panel.orderFrontRegardless(); toggleItem?.title = "Masquer" }
+        closeHistory()
+        mood.onNewMessage?()
     }
 
     /// Ouvre la bulle de Pom directement en Chat ou en Code (et allume l'œil si demandé).
