@@ -499,6 +499,11 @@ struct Buddy: View {
                 let frame = Layout.cardFrame(mood)
                 Group { if mood.historyOpen { historyView } else { cardView(card) } }
                     .overlay { resizeHandles(frame.size) }
+                    // Une photo glissée sur la discussion part avec la prochaine question.
+                    .onDrop(of: [.fileURL, .image], isTargeted: nil) { providers in
+                        Attachment.load(providers) { urls, images in mood.onDropFiles?(urls, images) }
+                        return true
+                    }
                     .transition(.scale(scale: 0.8, anchor: mood.inputAbove ? .bottom : .top).combined(with: .opacity))
                     .position(x: frame.midX, y: frame.midY)
             }
@@ -1406,6 +1411,46 @@ struct Attachment: Identifiable, Equatable {
         return ([], (pb.readObjects(forClasses: [NSImage.self]) as? [NSImage]) ?? [])
     }
 
+    /// Quelque chose à joindre dans ce presse-papiers, fichiers promis compris ?
+    static func canReceive(_ pb: NSPasteboard) -> Bool {
+        let (u, i) = read(pb)
+        return !u.isEmpty || !i.isEmpty || pb.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil)
+    }
+
+    /// Récupère ce qui est déposé. La vignette d'une capture d'écran ne donne qu'un fichier « promis » :
+    /// macOS l'écrit dans un dossier temporaire de Pom, puis on le joint comme une photo.
+    @discardableResult
+    static func receive(_ pb: NSPasteboard, done: @escaping ([URL], [NSImage]) -> Void) -> Bool {
+        let urls = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
+            .filter { FileManager.default.isReadableFile(atPath: $0.path) }
+        if !urls.isEmpty { done(urls, []); return true }
+        if let promises = pb.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+           promises.contains(where: { !$0.fileNames.isEmpty }) {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("pom-depots", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var got: [URL] = []
+            let queue = OperationQueue()
+            for p in promises where !p.fileNames.isEmpty {
+                for _ in p.fileNames { group.enter() }
+                p.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
+                    if error == nil { lock.lock(); got.append(url); lock.unlock() }
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) { done(got, []) }
+            return true
+        }
+        if pb.canReadObject(forClasses: [NSImage.self], options: nil),
+           let images = pb.readObjects(forClasses: [NSImage.self]) as? [NSImage], !images.isEmpty {
+            done([], images); return true
+        }
+        return false
+    }
+
     /// Même chose depuis un dépôt SwiftUI.
     static func load(_ providers: [NSItemProvider], done: @escaping ([URL], [NSImage]) -> Void) {
         let group = DispatchGroup()
@@ -1419,8 +1464,9 @@ struct Attachment: Identifiable, Equatable {
                     group.leave()
                 }
             } else {
-                p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { d, _ in
-                    if let d, let img = NSImage(data: d) { lock.lock(); images.append(img); lock.unlock() }
+                _ = p.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { u, _ in
+                    // Le fichier fourni disparaît après l'appel : on le lit tout de suite.
+                    if let u, let img = NSImage(contentsOf: u) { lock.lock(); images.append(img); lock.unlock() }
                     group.leave()
                 }
             }
@@ -1664,14 +1710,10 @@ final class TouchView: NSView {
     var onDropFiles: (([URL], [NSImage]) -> Void)?
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let (u, i) = Attachment.read(sender.draggingPasteboard)
-        return u.isEmpty && i.isEmpty ? [] : .copy
+        Attachment.canReceive(sender.draggingPasteboard) ? .copy : []
     }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let (urls, images) = Attachment.read(sender.draggingPasteboard)
-        guard !(urls.isEmpty && images.isEmpty) else { return false }
-        onDropFiles?(urls, images)
-        return true
+        Attachment.receive(sender.draggingPasteboard) { [weak self] urls, images in self?.onDropFiles?(urls, images) }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -1709,8 +1751,43 @@ final class TouchView: NSView {
 
 // MARK: - App
 
+/// Éditeur des champs de saisie de Pom : une photo ou un fichier déposé devient une pièce jointe, pas son nom en texte.
+final class PomFieldEditor: NSTextView {
+    var onDropFiles: (([URL], [NSImage]) -> Void)?
+    private func isAttachment(_ pb: NSPasteboard) -> Bool {
+        // Un simple texte glissé reste du texte.
+        let types = pb.types ?? []
+        let file = types.contains(.fileURL) || types.contains(.tiff) || types.contains(.png)
+            || pb.canReadObject(forClasses: [NSFilePromiseReceiver.self], options: nil)
+        return file && Attachment.canReceive(pb)
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isAttachment(sender.draggingPasteboard) ? .copy : super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isAttachment(sender.draggingPasteboard) ? .copy : super.draggingUpdated(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let pb = sender.draggingPasteboard
+        guard isAttachment(pb) else { return super.performDragOperation(sender) }
+        return Attachment.receive(pb) { [weak self] urls, images in self?.onDropFiles?(urls, images) }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+    lazy var fieldEditor: PomFieldEditor = {
+        let e = PomFieldEditor()
+        e.isFieldEditor = true
+        e.registerForDraggedTypes(NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+        e.onDropFiles = { [weak self] urls, images in self?.attach(urls: urls, images: images) }
+        return e
+    }()
+
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        sender === panel ? fieldEditor : nil
+    }
+
     /// L'icône de la barre des menus : la silhouette de Pom (corps arrondi, bras, pattes),
     /// yeux et bouche neutre découpés. En gabarit, elle suit le clair et le sombre.
     static func pomMenuIcon() -> NSImage {
@@ -1830,7 +1907,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return nil
         }
         touch.onClick = { [weak self] in self?.clicked() }
-        touch.registerForDraggedTypes([.fileURL, .tiff, .png])
+        touch.registerForDraggedTypes([.fileURL, .tiff, .png] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
         touch.onDropFiles = { [weak self] urls, images in self?.attach(urls: urls, images: images) }
         touch.onDragStart = { [weak self] in self?.dragStarted() }
         touch.onDrag = { [weak self] dx in self?.mood.tilt = max(-14, min(14, Double(-dx) * 1.5)) }
@@ -1846,9 +1923,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mood.onDropFiles = { [weak self] urls, images in self?.attach(urls: urls, images: images) }
         // Cmd+V avec une image (ou un fichier photo/vidéo) copiée : on la joint.
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.modifierFlags.contains(.command),
-                  self.mood.inputOpen, self.mood.target != nil else { return e }
-            if e.charactersIgnoringModifiers == "u" { self.pickAttachments(); return nil }
+            guard let self, e.modifierFlags.contains(.command), e.window === self.panel else { return e }
+            let inBar = self.mood.inputOpen && self.mood.target != nil
+            let inCard = !self.mood.inputOpen && self.mood.card?.local == true && self.panel.firstResponder === self.fieldEditor
+            guard inBar || inCard else { return e }
+            if inBar, e.charactersIgnoringModifiers == "u" { self.pickAttachments(); return nil }
             guard e.charactersIgnoringModifiers == "v" else { return e }
             let pb = NSPasteboard.general
             let (urls, images) = Attachment.read(pb)
@@ -2800,7 +2879,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func attach(urls: [URL], images: [NSImage]) {
         let items = urls.compactMap(Attachment.init(url:)) + images.map { Attachment(image: $0) }
         guard !items.isEmpty else { NSSound.beep(); return }
-        if !(mood.inputOpen && mood.target != nil) { openPom(.chat, look: false) }
+        if !(mood.inputOpen && mood.target != nil) {
+            // Le début de réponse tapé dans la carte suit la photo dans la barre.
+            let started = mood.cardDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            openPom(.chat, look: false)
+            if !started.isEmpty, mood.draft.isEmpty { mood.draft = started; mood.cardDraft = "" }
+        }
         mood.attachments.append(contentsOf: items.prefix(max(0, 10 - mood.attachments.count)))
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
