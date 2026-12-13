@@ -336,6 +336,10 @@ enum Layout {
     static let minCardSize = CGSize(width: 240, height: 110)
     static func cardSize(_ c: Card?) -> CGSize {
         if let r = customCard { return r.size }
+        // Pom réfléchit au milieu d'une discussion : la carte reste grande, le fil reste visible.
+        if c?.local == true, c?.done == false, c?.question != nil, c?.thread.isEmpty == false {
+            return expanded ? expandedCardSize : tallCardSize
+        }
         guard c?.local == true && c?.done == true else { return cardSize }
         let base = expanded ? expandedCardSize : tallCardSize
         // Discussion en cours : un peu plus haute, pour la barre de réponse.
@@ -683,7 +687,8 @@ struct Buddy: View {
             if card.local && card.done {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: true) {
-                        if card.question == nil || !mood.cardExpanded {
+                        // Comme dans Messages : le fil entier, en s'arrêtant au début de la dernière réponse.
+                        if card.question == nil {
                             MarkdownText(text: card.detail)
                                 .frame(maxWidth: .infinity, alignment: .topLeading)
                                 .id("debut")
@@ -705,6 +710,30 @@ struct Buddy: View {
                     .onChange(of: card.question) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
                     .onChange(of: mood.cardExpanded) { DispatchQueue.main.async { proxy.scrollTo("debut", anchor: .top) } }
                     .onChange(of: card.thread.count) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
+                }
+            } else if card.local, !card.thread.isEmpty, let question = card.question {
+                // Pom réfléchit dans une discussion : tout le fil, la question, puis les trois points, comme dans Messages.
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(card.thread.enumerated()), id: \.offset) { _, t in
+                                userBubble(t.q)
+                                pomBubble(t.a)
+                            }
+                            userBubble(question)
+                            if card.detail == "Réflexion…" {
+                                TypingDots().id("fin")
+                            } else {
+                                Text(card.detail)
+                                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.secondary).id("fin")
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .onAppear { DispatchQueue.main.async { proxy.scrollTo("fin", anchor: .bottom) } }
+                    .onChange(of: question) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("fin", anchor: .bottom) } } }
                 }
             } else if card.detail == "Réflexion…" {
                 // Pom réfléchit : trois petits points, comme quelqu'un qui écrit dans Messages.
