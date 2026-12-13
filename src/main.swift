@@ -336,11 +336,8 @@ enum Layout {
     static let minCardSize = CGSize(width: 240, height: 110)
     static func cardSize(_ c: Card?) -> CGSize {
         if let r = customCard { return r.size }
-        // Pom réfléchit au milieu d'une discussion : la carte reste grande, le fil reste visible.
-        if c?.local == true, c?.done == false, c?.question != nil, c?.thread.isEmpty == false {
-            return expanded ? expandedCardSize : tallCardSize
-        }
-        guard c?.local == true && c?.done == true else { return cardSize }
+        // Discussion avec Pom : même taille pendant la réflexion et après la réponse, rien ne saute.
+        guard c?.local == true && (c?.done == true || c?.question != nil) else { return cardSize }
         let base = expanded ? expandedCardSize : tallCardSize
         // Discussion en cours : un peu plus haute, pour la barre de réponse.
         return c?.question != nil ? CGSize(width: base.width, height: base.height + 38) : base
@@ -654,7 +651,8 @@ struct Buddy: View {
 
     private func sendCardReply() {
         let t = mood.cardDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+        // Pom écrit encore : on garde le brouillon, il partira après sa réponse.
+        guard !t.isEmpty, mood.card?.done != false else { return }
         mood.cardDraft = ""
         replyFocused = false
         mood.onCardReply?(t)
@@ -684,35 +682,8 @@ struct Buddy: View {
                     smallIcon("xmark", help: "Fermer") { mood.onCloseCard?() }
                 }
             }
-            if card.local && card.done {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: true) {
-                        // Comme dans Messages : le fil entier, en s'arrêtant au début de la dernière réponse.
-                        if card.question == nil {
-                            MarkdownText(text: card.detail)
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
-                                .id("debut")
-                        } else {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(Array(card.thread.enumerated()), id: \.offset) { _, t in
-                                    userBubble(t.q)
-                                    pomBubble(t.a)
-                                }
-                                userBubble(card.question ?? "")
-                                pomBubble(card.detail).id("debut")
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
-                    // Toujours le début de la dernière réponse : on fait défiler pour lire la suite.
-                    .onAppear { DispatchQueue.main.async { proxy.scrollTo("debut", anchor: .top) } }
-                    .onChange(of: card.question) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
-                    .onChange(of: mood.cardExpanded) { DispatchQueue.main.async { proxy.scrollTo("debut", anchor: .top) } }
-                    .onChange(of: card.thread.count) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
-                }
-            } else if card.local, !card.thread.isEmpty, let question = card.question {
-                // Pom réfléchit dans une discussion : tout le fil, la question, puis les trois points, comme dans Messages.
+            if card.local, let question = card.question {
+                // Comme dans Messages : le fil reste affiché ; la réponse remplace les trois points, sans rien recharger.
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: true) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -720,8 +691,10 @@ struct Buddy: View {
                                 userBubble(t.q)
                                 pomBubble(t.a)
                             }
-                            userBubble(question)
-                            if card.detail == "Réflexion…" {
+                            userBubble(question).id("question")
+                            if card.done {
+                                pomBubble(card.detail).id("debut")
+                            } else if card.detail == "Réflexion…" {
                                 TypingDots().id("fin")
                             } else {
                                 Text(card.detail)
@@ -732,9 +705,18 @@ struct Buddy: View {
                         .padding(.vertical, 4)
                     }
                     .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .onAppear { DispatchQueue.main.async { proxy.scrollTo("fin", anchor: .bottom) } }
+                    .onAppear { DispatchQueue.main.async { proxy.scrollTo(card.done ? "debut" : "fin", anchor: card.done ? .top : .bottom) } }
                     .onChange(of: question) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("fin", anchor: .bottom) } } }
+                    // La réponse arrive : on glisse doucement jusqu'à son début.
+                    .onChange(of: card.done) { DispatchQueue.main.async { if card.done { withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo("debut", anchor: .top) } } } }
+                    .onChange(of: mood.cardExpanded) { DispatchQueue.main.async { proxy.scrollTo(card.done ? "debut" : "fin", anchor: card.done ? .top : .bottom) } }
                 }
+            } else if card.local && card.done {
+                ScrollView(.vertical, showsIndicators: true) {
+                    MarkdownText(text: card.detail)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .frame(maxHeight: .infinity, alignment: .topLeading)
             } else if card.detail == "Réflexion…" {
                 // Pom réfléchit : trois petits points, comme quelqu'un qui écrit dans Messages.
                 TypingDots()
@@ -749,7 +731,8 @@ struct Buddy: View {
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .opacity(card.done ? 1 : 0.85)
             }
-            if card.local && card.done && !mood.cardExpanded && Layout.customCard == nil {
+            // La barre du bas reste là pendant que Pom écrit, pour que la carte ne change pas de forme.
+            if card.local && (card.done || card.question != nil) && !mood.cardExpanded && Layout.customCard == nil {
                 HStack(spacing: 6) {
                     Button { mood.cardExpanded.toggle() } label: {
                         Image(systemName: "rectangle.expand.vertical")
