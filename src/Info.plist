@@ -25,9 +25,9 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Pour transformer ta voix en texte.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Pour que Pom connaisse ton agenda quand tu lui poses une question.</string>
+	<string>Pom lit ton agenda et y ajoute des événements après ton accord.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Pour que Pom connaisse ton agenda quand tu lui poses une question.</string>
+	<string>Pom lit ton agenda et y ajoute des événements après ton accord.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Pour que Pom connaisse tes rappels quand tu lui poses une question.</string>
 	<key>NSRemindersUsageDescription</key>

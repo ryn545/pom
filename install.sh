@@ -49,7 +49,7 @@ cp "$SRC/src/Info.plist" "$build/Contents/Info.plist"
 mkdir -p "$build/Contents/Resources"
 cp -R "$SRC/src/serie" "$build/Contents/Resources/serie"
 (cd "$SRC/src" && xcrun swiftc -O -swift-version 5 \
-  main.swift Timers.swift Selection.swift Characters.swift PixelSprites.swift ChibiCharacters.swift Gallery.swift HandPixel.swift HandSpritesData.swift SerieCharacters.swift AppHistory.swift Artifacts.swift WakeSpotter.swift WakeCalibration.swift ClaudeBand.swift \
+  main.swift Timers.swift Selection.swift Characters.swift PixelSprites.swift ChibiCharacters.swift Gallery.swift HandPixel.swift HandSpritesData.swift SerieCharacters.swift AppHistory.swift Artifacts.swift Agenda.swift WakeSpotter.swift WakeCalibration.swift ClaudeBand.swift \
   -o "$build/Contents/MacOS/CompClaude" 2>"$build.log") || { cat "$build.log"; echo "La construction a échoué."; exit 1; }
 # Icône : Pom, dessiné par l'app elle-même.
 "$build/Contents/MacOS/CompClaude" --export-icon "$build.iconset" 2>/dev/null \
