@@ -704,6 +704,11 @@ struct Buddy: View {
                     .onChange(of: mood.cardExpanded) { DispatchQueue.main.async { proxy.scrollTo("debut", anchor: .top) } }
                     .onChange(of: card.thread.count) { DispatchQueue.main.async { withAnimation { proxy.scrollTo("debut", anchor: .top) } } }
                 }
+            } else if card.detail == "Réflexion…" {
+                // Pom réfléchit : trois petits points, comme quelqu'un qui écrit dans Messages.
+                TypingDots()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
             } else {
                 Text(card.detail)
                     .font(.system(size: 12.5, weight: .medium, design: .rounded))
@@ -4515,5 +4520,28 @@ struct MarkdownText: View {
         .foregroundStyle(Color.primary.opacity(0.88))
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Bulle « en train d'écrire » : trois points gris qui s'allument tour à tour, comme dans Messages.
+struct TypingDots: View {
+    var body: some View {
+        TimelineView(.animation) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { i in
+                    // Une vague douce qui passe d'un point à l'autre.
+                    let wave = (sin((t * 2 * .pi / 1.2) - Double(i) * 0.9) + 1) / 2
+                    Circle()
+                        .fill(Color.secondary)
+                        .frame(width: 7, height: 7)
+                        .opacity(0.35 + 0.65 * wave)
+                        .offset(y: -2 * wave)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(Color.primary.opacity(0.07), in: Capsule())
+        }
+        .accessibilityLabel("Pom réfléchit")
     }
 }
