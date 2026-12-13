@@ -35,6 +35,7 @@ Le script construit l'app dans `~/Applications/CompClaude.app`, installe un hook
 | Ctrl + Option + M | activer / désactiver le micro (« Hey Pom ») |
 | Ctrl + Y | masquer / réafficher la discussion en cours |
 | Ctrl + M | masquer / afficher Pom |
+| Ctrl + E | remettre Pom à sa place d'origine |
 
 Sélectionne du texte n'importe où : une petite bulle de Pom apparaît au-dessus, au milieu de la sélection, pour le **corriger**, le **reformuler** ou l'**expliquer**. Pour ça, autorise CompClaude dans Réglages Système › Confidentialité et sécurité › Accessibilité.
 

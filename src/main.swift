@@ -1963,6 +1963,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 case 4: me.openPom(.chat, look: true)
                 case 5: me.toggleHeyPom()
                 case 6: me.toggleCard()
+                case 7: me.resetPosition()
                 default: me.toggleCompanion()
                 }
             }
@@ -1975,6 +1976,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             ("i", kVK_ANSI_I, UInt32(controlKey | optionKey), 4),
             ("m", kVK_ANSI_M, UInt32(controlKey | optionKey), 5),
             ("y", kVK_ANSI_Y, UInt32(controlKey), 6),
+            ("e", kVK_ANSI_E, UInt32(controlKey), 7),
         ]
         for (char, fallback, mods, n) in keys {
             var ref: EventHotKeyRef?
@@ -2788,6 +2790,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         faceTimer?.cancel(); faceTimer = nil
         mood.face = .surprised
         mood.bubble = nil
+    }
+
+    /// Ctrl+E : Pom revient à sa place de départ, en bas à droite de l'écran principal.
+    func resetPosition() {
+        guard let v = NSScreen.main?.visibleFrame else { return }
+        if !panel.isVisible { panel.orderFrontRegardless(); toggleItem?.title = "Masquer" }
+        let h = panel.frame.height
+        let origin = NSPoint(x: v.maxX - 110 - Layout.bodyCenter.x, y: v.minY + 108 - (h - Layout.bodyCenter.y))
+        panel.setFrame(NSRect(origin: origin, size: panel.frame.size), display: true, animate: true)
+        hopOnce()
     }
 
     /// Pom sorti de l'écran (glissé trop loin, écran débranché) : le ramener au bord le plus proche.
