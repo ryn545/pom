@@ -2018,6 +2018,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.setFrameAutosaveName("CompagnonV4")   // restaure le cadre sauvé, d'où la vérification après
         keepOnScreen(animated: false)
         panel.orderFrontRegardless()
+        // Apps en plein écran : macOS ne pose pas toujours Pom dans leur espace ; on l'y remet à chaque changement.
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            ws.addObserver(self, selector: #selector(spaceChanged(_:)), name: name, object: nil)
+        }
 
         setupMenu()
         setupWakeWord()
@@ -2135,6 +2140,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var hotKeyRefs: [EventHotKeyRef?] = []
 
     @objc func toggleVisible(_ item: NSMenuItem) { toggleCompanion() }
+
+    /// Remet Pom au premier plan dans l'espace actif (plein écran compris), sauf s'il a été masqué exprès.
+    @objc func spaceChanged(_ note: Notification) {
+        guard toggleItem?.title != "Afficher" else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.toggleItem?.title != "Afficher" else { return }
+            self.panel.orderFrontRegardless()
+        }
+    }
 
     /// Masque ou réaffiche le compagnon (menu ou Ctrl+M).
     func toggleCompanion() {
