@@ -2023,6 +2023,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
             ws.addObserver(self, selector: #selector(spaceChanged(_:)), name: name, object: nil)
         }
+        ws.addObserver(self, selector: #selector(spaceChanged(_:)), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(spaceChanged(_:)),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        // Garde-fou : si macOS a retiré Pom de l'écran (veille, écran, espaces) sans qu'on l'ait masqué, il revient.
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, self.toggleItem?.title != "Afficher" else { return }
+            let id = CGWindowID(self.panel.windowNumber)
+            let on = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+                .contains { ($0[kCGWindowNumber as String] as? CGWindowID) == id }
+            if !on { self.panel.orderFrontRegardless(); self.keepOnScreen(animated: false) }
+        }
 
         setupMenu()
         setupWakeWord()
