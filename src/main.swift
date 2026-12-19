@@ -150,6 +150,8 @@ final class Mood: ObservableObject {
     /// Barre de réponse dans la bulle (discussion déjà commencée) : prendre le clavier, puis envoyer.
     var onFocusCardReply: (() -> Void)?
     var onCardReply: ((String) -> Void)?
+    /// Coupe Pom pendant qu'il écrit sa réponse.
+    var onStopPom: (() -> Void)?
     var onFieldToEnd: (() -> Void)?
     @Published var cardDraft = ""
     /// Hauteur réelle de la barre de chat (elle grandit quand le texte passe à la ligne).
@@ -635,6 +637,18 @@ struct Buddy: View {
             }
             .buttonStyle(HoverGlow())
             .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
+            if mood.card?.done == false {
+                Button { mood.onStopPom?() } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.primary.opacity(0.55)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(HoverGlow())
+                .help("Arrêter Pom")
+            }
             Button(action: sendCardReply) {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 11, weight: .bold))
@@ -656,8 +670,8 @@ struct Buddy: View {
 
     private func sendCardReply() {
         let t = mood.cardDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Pom écrit encore : on garde le brouillon, il partira après sa réponse.
-        guard !t.isEmpty, mood.card?.done != false else { return }
+        // Pom écrit encore : on le coupe et le nouveau message part tout de suite.
+        guard !t.isEmpty else { return }
         mood.cardDraft = ""
         replyFocused = false
         mood.onCardReply?(t)
@@ -830,11 +844,15 @@ struct Buddy: View {
 
     /// Bulle de la réponse de Pom, à gauche, mise en forme.
     private func pomBubble(_ a: String) -> some View {
-        HStack {
-            MarkdownText(text: a.trimmingCharacters(in: .whitespacesAndNewlines))
-                .padding(.horizontal, 11).padding(.vertical, 8)
-                .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Spacer(minLength: 20)
+        let text = a.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                MarkdownText(text: text)
+                    .padding(.horizontal, 11).padding(.vertical, 8)
+                    .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                Spacer(minLength: 20)
+            }
+            if !text.isEmpty { CopyButton(text: text).padding(.leading, 6) }
         }
     }
 
@@ -1690,6 +1708,31 @@ final class BuddyPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// Petit bouton « Copier » sous une réponse de Pom.
+struct CopyButton: View {
+    let text: String
+    @State private var copied = false
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text.replacingOccurrences(of: "**", with: ""), forType: .string)
+            withAnimation(.easeOut(duration: 0.15)) { copied = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { withAnimation { copied = false } }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                Text(copied ? "Copié" : "Copier")
+            }
+            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6).frame(height: 18)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(HoverGlow())
+        .help("Copier la réponse")
+    }
+}
+
 /// Zone transparente sur les trois points du travail : un clic montre les sessions en cours.
 final class DotsView: NSView {
     var onClick: (() -> Void)?
@@ -1898,7 +1941,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panel.delegate = self
         panel.keyForCard = { [weak self] in
             guard let self, let c = self.mood.card else { return false }
-            return c.local && c.done && !self.mood.historyOpen
+            return c.local && (c.done || c.question != nil) && !self.mood.historyOpen
         }
 
         let container = NSView(frame: NSRect(origin: .zero, size: size))
@@ -1962,8 +2005,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.panel.makeKey()
         }
         mood.onFieldToEnd = { [weak self] in self?.scrollFieldToEnd() }
+        mood.onStopPom = { [weak self] in self?.stopPom() }
         mood.onCardReply = { [weak self] text in
             guard let self else { return }
+            // Nouveau message pendant que Pom écrit : sa réponse en cours est abandonnée.
+            if self.pomThinking, self.chatCard?.done == false { self.pomChat.cancel(); self.pomThinking = false; self.voiceTurn = false }
             self.mood.target = .chat
             self.submit(text)
             if !self.mood.inputOpen { self.mood.target = nil }
@@ -3582,6 +3628,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             self.sendToPom(text, images: [image], note: "\n\n(Ci-dessus, une capture de mon écran prise à l'instant.)")
         }
+    }
+
+    /// Coupe Pom au milieu de sa réponse.
+    func stopPom() {
+        guard pomThinking || chatCard?.done == false else { return }
+        pomChat.cancel()
+        pomThinking = false
+        voiceTurn = false
+        chatCard?.detail = "Réponse interrompue."
+        chatCard?.done = true
+        refreshCard()
+        setFace(.normal, after: 0.5)
     }
 
     /// Prend une capture de l'écran où se trouve Pom, sans Pom lui-même.
