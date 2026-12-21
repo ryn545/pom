@@ -2075,10 +2075,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Garde-fou : si macOS a retiré Pom de l'écran (veille, écran, espaces) sans qu'on l'ait masqué, il revient.
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self, self.toggleItem?.title != "Afficher" else { return }
-            let id = CGWindowID(self.panel.windowNumber)
-            let on = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
-                .contains { ($0[kCGWindowNumber as String] as? CGWindowID) == id }
-            if !on { self.panel.orderFrontRegardless(); self.keepOnScreen(animated: false) }
+            self.bringToActiveSpace()
         }
 
         setupMenu()
@@ -2203,8 +2200,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard toggleItem?.title != "Afficher" else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, self.toggleItem?.title != "Afficher" else { return }
-            self.panel.orderFrontRegardless()
+            self.bringToActiveSpace()
         }
+    }
+
+    /// Ramène Pom sur l'espace affiché. macOS peut le coller à un seul espace (souvent un plein écran) :
+    /// orderFront ne le déplace pas, il faut le retirer puis le remettre pour qu'il rejoigne l'espace actif.
+    func bringToActiveSpace() {
+        let id = CGWindowID(panel.windowNumber)
+        let on = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .contains { ($0[kCGWindowNumber as String] as? CGWindowID) == id }
+        if on { panel.orderFrontRegardless(); return }
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
+        keepOnScreen(animated: false)
     }
 
     /// Masque ou réaffiche le compagnon (menu ou Ctrl+M).
