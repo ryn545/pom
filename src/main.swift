@@ -2205,16 +2205,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// Ramène Pom sur l'espace affiché. macOS peut le coller à un seul espace (souvent un plein écran) :
-    /// orderFront ne le déplace pas, il faut le retirer puis le remettre pour qu'il rejoigne l'espace actif.
+    /// ni orderFront ni orderOut ne l'en décollent, il faut réinitialiser son réglage « tous les espaces ».
     func bringToActiveSpace() {
         let id = CGWindowID(panel.windowNumber)
         let on = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
             .contains { ($0[kCGWindowNumber as String] as? CGWindowID) == id }
         if on { panel.orderFrontRegardless(); return }
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        panel.orderOut(nil)
-        panel.orderFrontRegardless()
-        keepOnScreen(animated: false)
+        // Remettre la même valeur ne fait rien : il faut la vider, laisser passer un instant, puis la remettre.
+        panel.collectionBehavior = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            self.panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            guard self.toggleItem?.title != "Afficher" else { return }
+            self.panel.orderFrontRegardless()
+            self.keepOnScreen(animated: false)
+        }
     }
 
     /// Masque ou réaffiche le compagnon (menu ou Ctrl+M).
