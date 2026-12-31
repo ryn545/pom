@@ -99,6 +99,8 @@ enum Serie {
 struct SerieFigure: View {
     @ObservedObject var mood: Mood
     let t: Double
+    var talk: PomLips.Shape? = nil
+    let look: CGSize
 
     var body: some View {
         let skin = mood.skin
@@ -123,7 +125,7 @@ struct SerieFigure: View {
                     ctx.draw(Image(decorative: img, scale: 1).interpolation(pixel ? .none : .high), in: imgRect)
                 }
                 draw(back)
-                var face = SerieFace(ctx: ctx, k: k, mood: mood.face, blink: mood.blink, look: mood.look, t: t)
+                var face = SerieFace(ctx: ctx, k: k, mood: mood.face, blink: mood.blink, look: look, t: t, talk: talk)
                 for spot in moment.faces { pixel ? face.pixel(spot) : face.round(spot) }
                 draw(front)
             }
@@ -149,6 +151,7 @@ private struct SerieFace {
     let blink: Bool
     let look: CGSize
     let t: Double
+    let talk: PomLips.Shape?
 
     private static func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r / 255, green: g / 255, blue: b / 255) }
     private let eyeInk = SerieFace.rgb(43, 38, 38)
@@ -190,6 +193,11 @@ private struct SerieFace {
         guard f.mouth || f.cat else { return }
         let my = f.y + (f.cat ? 4.6 : 4.6 * s)
         let ms = f.cat ? 1.0 : s
+        if let talk {
+            let half = (1.9 + 1.5 * talk.wide) * ms, h = (1.6 + 4.6 * talk.open) * ms
+            ctx.fill(Path(roundedRect: r(f.x - half, my, 2 * half, h), cornerRadius: min(h / 2, 2.4 * ms) * k), with: .color(mouthInk))
+            return
+        }
         switch mood {
         case .happy:
             var p = Path()
@@ -270,7 +278,10 @@ private struct SerieFace {
                 g.ellipse(ex2 - 0.9 * s, ey - 1.4 * s, 1.0 * s, 1.0 * s, .white)
             }
         }
-        if f.cat {
+        if let talk, f.mouth || f.cat {
+            let ms = f.cat ? 1.0 : s, ry = (0.8 + 2.3 * talk.open) * ms
+            g.ellipse(f.x, f.y + 3.4 * ms + ry, (2 + 1.7 * talk.wide) * ms, ry, ink)
+        } else if f.cat {
             let cy = f.y + 3
             if mood == .surprised {
                 g.ellipse(f.x, cy + 2, 1.6, 2.0, ink)

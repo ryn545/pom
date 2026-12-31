@@ -2371,7 +2371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if mood.face == .sleeping { wakeUp() }
         }
 
-        if mood.face == .normal, !dragging, !mood.inputOpen, Date().timeIntervalSince(lastMove) > 90 {
+        if mood.face == .normal, !dragging, !mood.inputOpen, !voice.speaking, Date().timeIntervalSince(lastMove) > 90 {
             mood.face = .sleeping
             mood.look = .zero
         }
@@ -3712,8 +3712,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         pendingDirs = []
         pomChat.ask(text, images: images, note: note, dirs: Array(dirs)) { [weak self] answer, ok in
             guard let self else { return }
-            self.pomThinking = false
-            self.chatCard?.detail = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if ok, let id = self.pomChat.conversationID {
                 self.pomHistory.record(id: id, kind: "chat", session: self.pomChat.currentSession, question: text, answer: answer)
                 self.chatCard?.convID = id
@@ -3728,17 +3726,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     }
                 }
             }
-            self.chatCard?.done = true
-            self.refreshCard()
-            // Son visage suit l'humeur de sa réponse.
             let emotion: PomEmotion = ok ? self.pomChat.lastEmotion : .calme
-            self.mood.face = emotion.face
-            if emotion == .joyeux || emotion == .surpris { self.hopOnce() }
-            self.setFace(.normal, after: emotion == .calme ? 1.5 : 4)
+            let asked = self.chatCardAt
+            // La réponse s'affiche au moment où il commence à la dire ; d'ici là, il réfléchit encore.
+            let show = { [weak self] in
+                guard let self else { return }
+                self.pomThinking = false
+                guard self.chatCardAt == asked else { return }
+                self.chatCard?.detail = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.chatCard?.done = true
+                self.refreshCard()
+                // Son visage suit l'humeur de sa réponse.
+                self.mood.face = emotion.face
+                if emotion == .joyeux || emotion == .surpris { self.hopOnce() }
+                self.setFace(.normal, after: emotion == .calme ? 1.5 : 4)
+            }
             // Question posée à la voix : on écoute la suite de la discussion, une fois la réponse lue.
             let follow = self.voiceTurn && ok && self.heyPomOn
             self.voiceTurn = false
-            self.voice.speak(ok ? answer : "") { [weak self] in
+            self.voice.speak(ok ? answer : "", tone: emotion.tone, start: show) { [weak self] in
                 guard follow else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self?.wakeWord.listenFollowUp() }
             }
@@ -4752,6 +4758,15 @@ enum PomEmotion: String {
         case .joyeux: return .happy
         case .surpris: return .surprised
         case .pensif, .calme: return .normal
+        }
+    }
+    /// Indication de jeu pour sa voix (ElevenLabs).
+    var tone: String? {
+        switch self {
+        case .joyeux: return "excited"
+        case .surpris: return "happy gasp"
+        case .pensif: return "curious"
+        case .calme: return nil
         }
     }
     static func extract(_ text: String) -> (PomEmotion, String) {

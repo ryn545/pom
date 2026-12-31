@@ -379,6 +379,11 @@ enum Sprites {
 struct CharacterView: View {
     @ObservedObject var mood: Mood
     var zFloat: Bool
+    @ObservedObject var lips = PomLips.shared
+
+    /// Sa bouche s'il est en train de parler (les autres personnages à l'écran restent tranquilles).
+    private var talk: PomLips.Shape? { mood.speaking ? lips.shape : nil }
+    private var look: CGSize { talk?.gaze(below: mood.speechBelow) ?? mood.look }
 
     private let ink = Color(white: 0.13)
     private var skin: Skin { mood.skin }
@@ -414,10 +419,16 @@ struct CharacterView: View {
             .frame(width: skin.baseHit.width, height: skin.baseHit.height)
             .offset(y: working && skin == .classic ? bob(t) : 0)
             .rotationEffect(.degrees(working && skin == .classic ? sin(t * 2.2) * 2 : 0), anchor: .bottom)
+            // Il parle avec tout le corps : il se grandit sur les syllabes et se balance un peu.
+            .scaleEffect(x: 1 - 0.02 * sway, y: 1 + 0.04 * sway, anchor: .bottom)
+            .rotationEffect(.degrees(mood.style == .pixel ? 0 : sin((talk?.t ?? 0) * 2.1) * 1.8), anchor: .bottom)
+            .animation(.easeOut(duration: 0.3), value: talk == nil)
         }
         .animation(.easeInOut(duration: 0.25), value: mood.face)
         .animation(.spring(response: 0.35, dampingFraction: 0.6), value: mood.attention)
     }
+
+    private var sway: Double { mood.style == .pixel ? 0 : talk?.open ?? 0 }
 
     private func bob(_ t: Double) -> CGFloat {
         switch skin {
@@ -429,7 +440,7 @@ struct CharacterView: View {
     }
 
     @ViewBuilder private func figure(_ t: Double) -> some View {
-        if skin != .classic { SerieFigure(mood: mood, t: t) }
+        if skin != .classic { SerieFigure(mood: mood, t: t, talk: talk, look: look) }
         else if mood.style == .pixel { pixelFigure(t) } else { roundFigure(t) }
     }
 
@@ -464,7 +475,7 @@ struct CharacterView: View {
         switch mood.face {
         case .sleeping: return CGSize(width: 0, height: 3)
         case .working: return CGSize(width: sin(t * 1.6) * 4, height: 5)
-        default: return mood.look
+        default: return look
         }
     }
 
@@ -510,6 +521,21 @@ struct CharacterView: View {
     }
 
     @ViewBuilder private func mouth(_ c: Color) -> some View {
+        if let talk {
+            // Elle s'ouvre vers le bas dans une hauteur fixe : les yeux ne bougent pas.
+            let h = 3 + 9 * talk.open
+            RoundedRectangle(cornerRadius: min(h / 2, 5), style: .continuous).fill(c.opacity(0.8))
+                .overlay(alignment: .bottom) {
+                    Ellipse().fill(Color(red: 0.95, green: 0.5, blue: 0.53)).frame(width: 8, height: 5)
+                        .offset(y: 2).opacity(max(0, min(1, (h - 6) / 3)))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: min(h / 2, 5), style: .continuous))
+                .frame(width: 7 + 7 * talk.wide, height: h)
+                .frame(height: 3, alignment: .top)
+        } else { restingMouth(c) }
+    }
+
+    @ViewBuilder private func restingMouth(_ c: Color) -> some View {
         switch mood.face {
         case .happy:
             Arc(up: false).stroke(c.opacity(0.75), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
@@ -887,8 +913,8 @@ struct CharacterView: View {
         case .working: dx = Int(sin(t * 1.6).rounded()); dy = 1
         case .sleeping: break
         default:
-            dx = max(-1, min(1, Int((mood.look.width / 3.5).rounded())))
-            dy = max(-1, min(1, Int((mood.look.height / 3).rounded())))
+            dx = max(-1, min(1, Int((look.width / 3.5).rounded())))
+            dy = max(-1, min(1, Int((look.height / 3).rounded())))
         }
         // (ax, ay) : point d'ancrage en cases ; (rx, ry) : décalage en blocs.
         func dot(_ a: (Int, Int), _ rx: Int, _ ry: Int, _ col: Color) {
@@ -907,6 +933,15 @@ struct CharacterView: View {
         }
         let m = f.mouth
         let mc = f.color.opacity(0.7)
+        if let talk {
+            let rows = talk.open > 0.6 ? 3 : talk.open > 0.22 ? 2 : 1
+            for y in 0..<rows {
+                for x in (talk.wide > 0.55 && rows > 1 ? -1...2 : 0...1) where !(y == rows - 1 && rows > 1 && (x < 0 || x > 1)) {
+                    dot(m, x, y, mc)
+                }
+            }
+            return
+        }
         switch mood.face {
         case .happy:
             dot(m, -1, 0, mc); dot(m, 0, 1, mc); dot(m, 1, 1, mc); dot(m, 2, 0, mc)

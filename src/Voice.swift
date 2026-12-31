@@ -1,11 +1,74 @@
 import Cocoa
 import AVFoundation
+import Combine
+
+/// La bouche de Pom pendant qu'il parle. À part de `Mood` : elle change 30 fois par seconde et ne
+/// doit redessiner que le personnage, pas toute la carte.
+final class PomLips: ObservableObject {
+    static let shared = PomLips()
+
+    struct Shape: Equatable {
+        var open = 0.0      // 0 fermée, 1 grande ouverte
+        var wide = 0.5      // 0 arrondie (« ou »), 1 étirée (« i »)
+        var t = 0.0         // secondes depuis le début de la lecture
+
+        /// Ses yeux suivent les lignes de sa réponse, au-dessus ou au-dessous de lui.
+        func gaze(below: Bool) -> CGSize {
+            let p = t.truncatingRemainder(dividingBy: 2.2)
+            let x = p < 1.9 ? -4.5 + 9 * p / 1.9 : 4.5 - 9 * (p - 1.9) / 0.3
+            return CGSize(width: x, height: below ? 3 : -3)
+        }
+    }
+
+    /// `nil` quand il ne parle pas.
+    @Published var shape: Shape?
+
+    /// Une forme de bouche à partir d'un instant de la lecture.
+    struct Viseme: Equatable { let start: Double; let open: Double; let wide: Double }
+
+    /// Lettres lues et leur instant → formes de bouche. Les indications entre crochets ne se prononcent pas.
+    static func visemes(_ chars: [String], _ starts: [Double]) -> [Viseme] {
+        let letters = chars.map { $0.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) }
+        var out: [Viseme] = [], tag = false
+        for (i, c) in letters.enumerated() where i < starts.count {
+            if c == "[" { tag = true }
+            defer { if c == "]" { tag = false } }
+            let next = i + 1 < letters.count ? letters[i + 1] : ""
+            let (open, wide): (Double, Double)
+            switch c {
+            case _ where tag: (open, wide) = (0, 0.5)
+            case "a" where next == "u", "e" where next == "a" || next == "u": (open, wide) = (0.6, 0.15)
+            case "a": (open, wide) = (1, 0.6)
+            case "e": (open, wide) = (0.65, 0.75)
+            case "i", "y": (open, wide) = (0.4, 1)
+            case "o", "œ": (open, wide) = (0.7, 0.1)
+            case "u", "w": (open, wide) = (0.45, 0)
+            case "m", "b", "p": (open, wide) = (0, 0.5)
+            case "f", "v": (open, wide) = (0.15, 0.6)
+            case _ where c.rangeOfCharacter(from: .alphanumerics) != nil: (open, wide) = (0.35, 0.6)
+            default: (open, wide) = (0, 0.5)
+            }
+            out.append(Viseme(start: starts[i], open: open, wide: wide))
+        }
+        return out
+    }
+
+    /// Bouche à l'instant `t` : la lettre donne la forme, le volume (en dB) la ferme dans les silences.
+    static func shape(at t: Double, db: Double, visemes: [Viseme], from last: Shape) -> Shape {
+        let level = max(0, min(1, (db + 42) / 24))
+        let v = visemes.last { $0.start <= t + 0.04 }
+        let open = v.map { $0.open * level } ?? level * level, wide = v?.wide ?? 0.5
+        return Shape(open: last.open + (open - last.open) * 0.55, wide: last.wide + (wide - last.wide) * 0.45, t: t)
+    }
+}
 
 /// Voix de Pom (ElevenLabs) : lit ses réponses à voix haute. Éteinte tant qu'on ne l'allume pas.
 /// La clé vit dans le trousseau du Mac ; elle n'est ni affichée ni écrite dans un journal.
 final class PomVoice: NSObject, AVAudioPlayerDelegate {
-    static let voiceID = "JBFqnCBsd6RMkjVDRZzb"
-    static let model = "eleven_multilingual_v2"
+    static let voiceID = "bIHbv24MWmeRgasZH58o"      // Will : jeune et décontracté
+    static let model = "eleven_v4"
+    /// Si le compte n'a pas accès au premier : moins expressif, et il lirait les indications entre crochets.
+    static let backupModel = "eleven_multilingual_v2"
     /// Chaque caractère lu est décompté des crédits : une longue réponse est coupée à la fin d'une phrase.
     static let maxChars = 1200
 
@@ -16,6 +79,10 @@ final class PomVoice: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var request: URLSessionDataTask?
     private var finished: (() -> Void)?
+    private var started: (() -> Void)?
+    private var useBackup = false
+    private var visemes: [PomLips.Viseme] = []
+    private var lipTimer: Timer?
     private var generation = 0
     private(set) var speaking = false { didSet { if speaking != oldValue { onSpeaking?(speaking) } } }
 
@@ -24,35 +91,78 @@ final class PomVoice: NSObject, AVAudioPlayerDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "voiceOn"); if !newValue { stop() } }
     }
 
+    /// `start` est appelé une seule fois, quand sa voix part (ou s'il ne peut pas parler, si elle tarde
+    /// ou si on la coupe) : c'est le moment de montrer la réponse.
     /// `done` est appelé après la lecture, ou aussitôt si rien n'a pu être lu ; jamais si on coupe la voix.
-    func speak(_ text: String, done: @escaping () -> Void = {}) {
+    func speak(_ text: String, tone: String? = nil, start: @escaping () -> Void = {}, done: @escaping () -> Void = {}) {
         stop()
+        started = start
         let spoken = Self.speakable(text)
-        guard on, !spoken.isEmpty else { done(); return }
-        guard let key = PomVoiceKey.read() else { onError?("Il me manque ta clé ElevenLabs"); done(); return }
+        guard on, !spoken.isEmpty else { begin(); done(); return }
+        guard let key = PomVoiceKey.read() else { begin(); onError?("Il me manque ta clé ElevenLabs"); done(); return }
         generation += 1
         let mine = generation
         finished = done
         speaking = true
-        request = URLSession.shared.dataTask(with: Self.makeRequest(spoken, key: key)) { [weak self] data, resp, _ in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if let self, self.generation == mine { self.begin() }
+        }
+        fetch(spoken, tone: tone, key: key, mine: mine)
+    }
+
+    private func fetch(_ spoken: String, tone: String?, key: String, mine: Int) {
+        let model = useBackup ? Self.backupModel : Self.model
+        let text = useBackup ? spoken : (tone.map { "[\($0)] " } ?? "") + spoken
+        request = URLSession.shared.dataTask(with: Self.makeRequest(text, model: model, key: key)) { [weak self] data, resp, _ in
             DispatchQueue.main.async {
                 guard let self, self.generation == mine else { return }   // coupée entre-temps
                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                guard code == 200, let data, let p = try? AVAudioPlayer(data: data) else {
+                if [400, 403, 404, 422].contains(code), !self.useBackup {
+                    self.useBackup = true
+                    self.fetch(spoken, tone: nil, key: key, mine: mine); return
+                }
+                guard code == 200, let data, let (audio, visemes) = Self.decode(data),
+                      let p = try? AVAudioPlayer(data: audio) else {
+                    self.begin()
                     self.onError?(Self.message(code: code, body: data))
                     self.end(); return
                 }
                 p.delegate = self
+                p.isMeteringEnabled = true
                 self.player = p
-                if !p.play() { self.end() }
+                self.visemes = visemes
+                self.begin()
+                if p.play() { self.moveLips() } else { self.end() }
             }
         }
         request?.resume()
     }
 
+    private func begin() {
+        let s = started
+        started = nil
+        s?()
+    }
+
+    /// La bouche suit ce qu'on entend, jusqu'à la fin de la lecture.
+    private func moveLips() {
+        PomLips.shared.shape = PomLips.Shape()
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let self, let p = self.player, let last = PomLips.shared.shape else { return }
+            p.updateMeters()
+            PomLips.shared.shape = PomLips.shape(at: p.currentTime, db: Double(p.averagePower(forChannel: 0)),
+                                                 visemes: self.visemes, from: last)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        lipTimer = timer
+    }
+
     /// Coupe la voix tout de suite.
     func stop() {
+        begin()
         generation += 1
+        lipTimer?.invalidate(); lipTimer = nil
+        if PomLips.shared.shape != nil { PomLips.shared.shape = nil }
         finished = nil
         request?.cancel(); request = nil
         player?.stop(); player = nil
@@ -69,14 +179,23 @@ final class PomVoice: NSObject, AVAudioPlayerDelegate {
         DispatchQueue.main.async { if p === self.player { self.end() } }
     }
 
-    static func makeRequest(_ text: String, key: String) -> URLRequest {
-        var r = URLRequest(url: URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voiceID)?output_format=mp3_44100_128")!)
+    static func makeRequest(_ text: String, model: String, key: String) -> URLRequest {
+        var r = URLRequest(url: URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voiceID)/with-timestamps?output_format=mp3_44100_128")!)
         r.httpMethod = "POST"
         r.timeoutInterval = 45
         r.setValue(key, forHTTPHeaderField: "xi-api-key")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text, "model_id": model])
         return r
+    }
+
+    /// Le son et, lettre par lettre, l'instant où chacune est dite.
+    static func decode(_ body: Data) -> (Data, [PomLips.Viseme])? {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let audio = (json["audio_base64"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return nil }
+        let a = json["alignment"] as? [String: Any]
+        return (audio, PomLips.visemes(a?["characters"] as? [String] ?? [],
+                                       a?["character_start_times_seconds"] as? [Double] ?? []))
     }
 
     static func message(code: Int, body: Data?) -> String {
@@ -117,12 +236,24 @@ final class PomVoice: NSObject, AVAudioPlayerDelegate {
         check(speakable("2 - 1 = 1, snake_case") == "2 - 1 = 1, snake_case", "texte intact")
         let long = speakable(String(repeating: "Une phrase. ", count: 300))
         check(long.count <= maxChars && long.hasSuffix("."), "coupe en fin de phrase")
-        let r = makeRequest("é \"a\"", key: "k")
+        let r = makeRequest("é \"a\"", model: model, key: "k")
         let body = r.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: String]
         check(r.httpMethod == "POST" && r.value(forHTTPHeaderField: "xi-api-key") == "k"
               && body == ["text": "é \"a\"", "model_id": model], "requête")
         check(message(code: 401, body: Data(#"{"detail":{"status":"quota_exceeded"}}"#.utf8)) == "Plus de crédits ElevenLabs", "crédits")
         check(message(code: 401, body: Data(#"{"detail":{"status":"invalid_api_key"}}"#.utf8)) == "ElevenLabs refuse ta clé", "clé refusée")
+        let reply = #"{"audio_base64":"QUJD","alignment":{"characters":["[","a","]","B","à","!"],"character_start_times_seconds":[0,0,0,0,0.1,0.3]}}"#
+        let d = decode(Data(reply.utf8))
+        check(d?.0 == Data("ABC".utf8) && d?.1.map(\.open) == [0, 0, 0, 0, 1, 0], "lettres et bouche")
+        check(decode(Data(#"{"audio_base64":"QUJD","alignment":null}"#.utf8))?.1.isEmpty == true, "son sans les lettres")
+        func mouth(_ t: Double, _ db: Double) -> Double {
+            (0..<10).reduce(PomLips.Shape()) { last, _ in PomLips.shape(at: t, db: db, visemes: d?.1 ?? [], from: last) }.open
+        }
+        check(mouth(0.15, -12) > 0.9 && mouth(0.15, -60) < 0.01 && mouth(0.35, -12) < 0.01, "bouche ouverte ou fermée")
+        var shown = 0
+        let v = PomVoice()
+        v.speak("", start: { shown += 1 }); v.stop()
+        check(shown == 1, "réponse montrée une fois")
         let s = "local.compagnon.selftest", k = "sk_test_0123456789abcdef"
         check(!PomVoiceKey.save("a b\" -w", service: s), "clé mal formée")
         check(PomVoiceKey.save(k, service: s) && PomVoiceKey.load(service: s) == k, "trousseau")
