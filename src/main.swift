@@ -152,6 +152,8 @@ final class Mood: ObservableObject {
     var onCardReply: ((String) -> Void)?
     /// Coupe Pom pendant qu'il écrit sa réponse.
     var onStopPom: (() -> Void)?
+    /// Pom lit sa réponse à voix haute.
+    @Published var speaking = false
     var onFieldToEnd: (() -> Void)?
     @Published var cardDraft = ""
     /// Hauteur réelle de la barre de chat (elle grandit quand le texte passe à la ligne).
@@ -637,7 +639,7 @@ struct Buddy: View {
             }
             .buttonStyle(HoverGlow())
             .help(mood.listening ? "Arrêter la dictée" : "Dicter un message")
-            if mood.card?.done == false {
+            if mood.card?.done == false || mood.speaking {
                 Button { mood.onStopPom?() } label: {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 9, weight: .bold))
@@ -1924,6 +1926,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if CommandLine.arguments.contains("--agenda-selftest") {
             exit(PomAgenda.selftest() ? 0 : 1)
         }
+        if CommandLine.arguments.contains("--voice-selftest") {
+            exit(PomVoice.selftest() ? 0 : 1)
+        }
         registerHotKey()
         selection = SelectionHelper(app: self)
         if CommandLine.arguments.contains("--gallery") {
@@ -2123,6 +2128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         arts.target = self
         menu.addItem(arts)
         addVoiceItems(to: menu)
+        addSpeechItems(to: menu)
         addMemoryItems(to: menu, live: false)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quitter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -2152,6 +2158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } else if item.action == #selector(showCalibration), item.menu === statusItem?.menu {
             item.title = wakeWord.calibrated ? "Recalibrer Pom…" : "Calibrer Pom…"
             item.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
+        } else if item.action == #selector(toggleVoice) {
+            item.state = voice.on ? .on : .off
         }
         return true
     }
@@ -2757,6 +2765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         calib.target = self
         calib.toolTip = "Dis « Hey Pom », puis cinq vraies questions : Pom reconnaît ensuite le mot au son, sans attendre la transcription."
         menu.addItem(calib)
+        addSpeechItems(to: menu)
         addMemoryItems(to: menu)
         panel.ignoresMouseEvents = false
         NSMenu.popUpContextMenu(menu, with: event, for: touch)
@@ -3003,6 +3012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func submit(_ text: String) {
+        voice.stop()
         agendaReadDone = false   // nouvelle question de la personne : une relance d'agenda est de nouveau permise
         let chat = mood.target == .chat
         if chat, pomChat.available {
@@ -3225,14 +3235,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     let dictation = Dictation()
+    let voice = PomVoice()
     let wakeWord = WakeWord()
     var heyPomOn: Bool { UserDefaults.standard.bool(forKey: "heyPom") }
     /// La question en cours a été dite à voix haute : après la réponse, Pom écoute la suite.
     var voiceTurn = false
 
     func setupWakeWord() {
+        setupVoice()
         wakeWord.onWake = { [weak self] in
             guard let self else { return }
+            self.voice.stop()
             self.hopOnce()
             self.mood.face = .happy
             self.say("Oui ? Je t'écoute…", for: 6)
@@ -3647,6 +3660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Coupe Pom au milieu de sa réponse.
     func stopPom() {
+        voice.stop()
         guard pomThinking || chatCard?.done == false else { return }
         pomChat.cancel()
         pomThinking = false
@@ -3721,11 +3735,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self.mood.face = emotion.face
             if emotion == .joyeux || emotion == .surpris { self.hopOnce() }
             self.setFace(.normal, after: emotion == .calme ? 1.5 : 4)
-            // Question posée à la voix : on écoute la suite de la discussion.
-            if self.voiceTurn, ok, self.heyPomOn {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.wakeWord.listenFollowUp() }
-            }
+            // Question posée à la voix : on écoute la suite de la discussion, une fois la réponse lue.
+            let follow = self.voiceTurn && ok && self.heyPomOn
             self.voiceTurn = false
+            self.voice.speak(ok ? answer : "") { [weak self] in
+                guard follow else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self?.wakeWord.listenFollowUp() }
+            }
         }
     }
 
@@ -3738,6 +3754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var replyCache: (key: String, text: String)?
 
     func closeCard() {
+        voice.stop()
         cardDismissed = Date()
         mood.card = nil
     }
@@ -3827,6 +3844,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func toggleDictation(intoCard: Bool = false) {
         if mood.listening { dictation.stop(); return }
+        voice.stop()
         wakeWord.stop()
         let before = (intoCard ? mood.cardDraft : mood.draft).trimmingCharacters(in: .whitespaces)
         dictation.onText = { [weak self] heard in

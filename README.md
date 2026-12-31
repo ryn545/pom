@@ -8,6 +8,7 @@ Ce qu'il sait faire :
 - **Montrer la dernière réponse** dans une bulle, sans ouvrir Claude.
 - **Discuter avec toi** ou **envoyer une demande à Claude Code**, en tapant ou à la voix.
 - **Répondre à « Hey Pom »** : dis « Hey Pom » suivi de ta question, il t'écoute et te répond. Un court calibrage lui apprend ta voix.
+- **Lire ses réponses à voix haute** avec une voix ElevenLabs : active-le dans son menu et colle ta clé. Le texte lu est envoyé à ElevenLabs et consomme tes crédits.
 - **Regarder ton écran** pour répondre à une question sur ce que tu vois.
 - **Retoucher le texte sélectionné**, partout sur le Mac : le corriger, le reformuler ou l'expliquer.
 - **Lancer un minuteur, un chrono ou un pomodoro** : « lance un minuteur de 10 min », « un pomodoro de 50 min avec 10 min de pause ».
